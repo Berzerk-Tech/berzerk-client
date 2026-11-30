@@ -19,9 +19,8 @@ import { ApiError } from "../lib/api";
 import { getSessaoSync } from "../lib/cognito";
 import { QUEUES, SEM_TAMANHO, queueFor, type Queue } from "../lib/filas";
 import { subscribeQueueChanged } from "../lib/realtime";
-import { contarComBlack } from "../lib/black";
 import { useBlackLigado } from "../lib/blackPreferencia";
-import { carregarBlack } from "../services/black";
+import { blackAtivoEmCache, carregarBlack, type EstadoBlack } from "../services/black";
 import { BlackLotesModal } from "./BlackLotesModal";
 import { hojeSP } from "./PickingFiltersModal";
 import {
@@ -37,7 +36,6 @@ import {
   filaMercadoLivreDesligada,
   getEntregaEmMaos,
   getMeusPedidos,
-  getMe,
   getQueueCounts,
   pedidoIndisponivel,
   releaseSeparacao,
@@ -99,31 +97,14 @@ export function Separacao({ onBack }: Props) {
   const confirmedRef = useRef(confirmed);
   confirmedRef.current = confirmed;
   const [counts, setCounts] = useState<QueueCounts | null>(null);
-  // Filtro BLACK (`lib/black.ts`): liga/desliga da estação. O quanto esconder
-  // por tamanho é recalculado no máximo a cada 2 min (6 contagens a mais);
-  // entre um e outro, só desconta da contagem normal — a contagem já pesou no
-  // banco com muitas mesas (01/11).
+  // Filtro BLACK: o Nexus calcula; a estação só liga/desliga. Ligado (e o servidor
+  // `ativo`), a contagem pede `black=1` na MESMA chamada de `/separacao/queues`.
   const [blackOn, setBlackOn] = useBlackLigado();
   const blackOnRef = useRef(blackOn);
   blackOnRef.current = blackOn;
-  const deltaBlackRef = useRef<{ em: number; canal: string; sizes: Record<string, number>; mixed: Record<string, number> } | null>(null);
   const [verLotesBlack, setVerLotesBlack] = useState(false);
-  // "Ver lotes" é da gestão do CD (`separacao:manage` ou `*`), como o order bump dos Únicos.
-  const [podeVerLotes, setPodeVerLotes] = useState(false);
-  useEffect(() => {
-    let vivo = true;
-    getMe()
-      .then((me) => {
-        if (vivo) setPodeVerLotes(me.permissions.includes("*") || me.permissions.includes("separacao:manage"));
-      })
-      .catch(() => {
-        /* sem /me: botão fica escondido */
-      });
-    return () => {
-      vivo = false;
-    };
-  }, []);
-  const [blackInfo, setBlackInfo] = useState<{ escondidos: number } | { erro: string } | { calculando: true } | null>(null);
+  const [blackEstado, setBlackEstado] = useState<EstadoBlack | null>(null);
+  const podeVerLotes = blackEstado?.tipo === "ok" && blackEstado.dados.podeVerLotes === true;
   const [authError, setAuthError] = useState<string | null>(null);
   /**
    * API fora do ar / rede / 5xx: sem isto a tela mostrava "0 pedidos" e a
@@ -167,10 +148,19 @@ export function Separacao({ onBack }: Props) {
     setMlDesligada(false);
     const load = () => {
       // Data da seleção (se houver, e só do dia em que foi escolhida): sem ela, a chamada é a de sempre.
-      getQueueCounts(filtrosDaData(dataRef.current), canal)
-        .then(async (c) => {
-          if (!alive) return;
-          if (blackOnRef.current) c = await aplicarBlack(c);
+      // BLACK: o resumo (cache de 60 s) diz se o servidor está `ativo`; a contagem é UMA chamada.
+      const antes: Promise<unknown> = blackOnRef.current
+        ? carregarBlack().then((e) => {
+            if (alive) setBlackEstado(e);
+          })
+        : Promise.resolve();
+      antes
+        .then(() => {
+          const black = blackOnRef.current && blackAtivoEmCache();
+          const base = filtrosDaData(dataRef.current);
+          return getQueueCounts(black ? { ...base, black: true } : base, canal);
+        })
+        .then((c) => {
           if (!alive) return;
           setCounts(c);
           setMlDesligada(false);
@@ -204,43 +194,6 @@ export function Separacao({ onBack }: Props) {
             setRedeError(`A API do Nexus respondeu HTTP ${err.status} ao carregar as filas.`);
           }
         });
-    };
-    // Contagem base → contagem com BLACK (delta por tamanho, recalculado a cada 2 min).
-    const aplicarBlack = async (c: QueueCounts): Promise<QueueCounts> => {
-      const d0 = deltaBlackRef.current;
-      if (!d0 || d0.canal !== canal || Date.now() - d0.em > 2 * 60_000) {
-        // Primeira conta (ou vencida) leva umas 6 contagens: sem nenhuma conta
-        // anterior, mostra já os números normais e avisa que o BLACK vem aí.
-        if (!d0 || d0.canal !== canal) {
-          setCounts(c);
-          setBlackInfo({ calculando: true });
-        }
-        const e = await carregarBlack();
-        if (e.tipo !== "ok") {
-          setBlackInfo({ erro: e.tipo === "sem_permissao" ? "sem permissão pra ler o estoque da loja" : e.mensagem });
-          return c;
-        }
-        const filtrado = await contarComBlack(c, e.resumo, undefined, (ex) =>
-          getQueueCounts({ ...filtrosDaData(dataRef.current), excludeProducts: ex }, canal),
-        );
-        const menos = (a: Record<string, number>, b: Record<string, number>) =>
-          Object.fromEntries(Object.keys(a).map((k) => [k, Math.max(0, (a[k] ?? 0) - (b[k] ?? 0))]));
-        deltaBlackRef.current = {
-          em: Date.now(),
-          canal,
-          sizes: menos(c.sizes, filtrado.sizes),
-          mixed: menos(c.mixedBySize, filtrado.mixedBySize),
-        };
-      }
-      const d = deltaBlackRef.current!;
-      const tira = (a: Record<string, number>, delta: Record<string, number>) =>
-        Object.fromEntries(Object.entries(a).map(([k, v]) => [k, Math.max(0, v - (delta[k] ?? 0))]));
-      const sizes = tira(c.sizes, d.sizes);
-      const mixedBySize = tira(c.mixedBySize, d.mixed);
-      const soma = (x: Record<string, number>) => Object.values(x).reduce((s, n) => s + n, 0);
-      const mixed = soma(mixedBySize);
-      setBlackInfo({ escondidos: soma(c.sizes) + c.mixed - soma(sizes) - mixed });
-      return { ...c, sizes, mixed, mixedBySize };
     };
     recarregarRef.current = load;
     load();
@@ -739,8 +692,6 @@ export function Separacao({ onBack }: Props) {
             <button
               onClick={() => {
                 const v = !blackOn;
-                deltaBlackRef.current = null;
-                setBlackInfo(null);
                 setBlackOn(v);
                 setCounts(null);
                 // Recarrega já com (ou sem) o BLACK.
@@ -760,13 +711,15 @@ export function Separacao({ onBack }: Props) {
               </button>
             )}
           </div>
-          {blackOn && blackInfo && (
+          {blackOn && blackEstado && (
             <span style={totalHint}>
-              {"erro" in blackInfo
-                ? `BLACK sem dados: ${blackInfo.erro}`
-                : "calculando" in blackInfo
-                  ? "calculando o BLACK… (os números ainda estão sem ele)"
-                  : `${blackInfo.escondidos} pedidos escondidos pelo BLACK`}
+              {blackEstado.tipo === "indisponivel"
+                ? "BLACK indisponível neste servidor"
+                : blackEstado.tipo === "erro"
+                  ? `BLACK sem dados: ${blackEstado.mensagem}`
+                  : !blackEstado.dados.ativo
+                    ? "BLACK desligado pela gestão"
+                    : `${blackEstado.dados.totais.pedidos.toLocaleString("pt-BR")} pedidos fora pelo BLACK`}
             </span>
           )}
           {verLotesBlack && (

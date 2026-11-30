@@ -1,156 +1,167 @@
-import { describe, expect, it } from "vitest";
-import { calcularBlack, excluirComBlack, itensDaFila, type EstoqueLoja, type HistoricoDia } from "../src/lib/black";
+// BLACK pelo servidor: serviço (cache, 404, erro), helpers puros e o campo
+// `black` nas rotas da fila.
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { RespostaBlack } from "../src/lib/black";
 
-// Leg Day real de 29/11: dia 0 = 24/11, bombada em 25/11.
-const estoque: EstoqueLoja = {
-  lidoEm: "2026-11-29T12:00:00.000Z",
-  produtos: [
-    {
-      id: "p1",
-      nome: "Oversized - Leg Day",
-      variantes: [
-        { id: "vP", tamanho: "P", estoque: 0, subido: 546 },
-        { id: "vM", tamanho: "M", estoque: 755, subido: 1128 },
-        { id: "vG", tamanho: "G", estoque: 1589, subido: 1411 },
-        { id: "vGG", tamanho: "GG", estoque: 429, subido: 568 },
-      ],
+type Opts = { method?: string; body?: Record<string, unknown>; query?: Record<string, string | undefined> };
+const chamadas: [string, Opts | undefined][] = [];
+let resposta: (path: string) => Promise<unknown> = async () => ({});
+vi.mock("../src/lib/api", async () => {
+  const real = await vi.importActual<typeof import("../src/lib/api")>("../src/lib/api");
+  return {
+    ...real,
+    apiRequest: (path: string, opts?: Opts) => {
+      chamadas.push([path, opts]);
+      return resposta(path);
     },
-    {
-      id: "p2",
-      nome: "Oversized - Sem Bombada",
-      variantes: [{ id: "x", tamanho: "G", estoque: 10, subido: 0 }],
-    },
-  ],
-};
-const dia25: HistoricoDia = {
-  dia: "2026-11-25",
-  movimentos: [
-    {
-      produtoId: "p1",
-      tamanhos: [
-        { varianteId: "vP", tamanho: "P", anterior: 0, atual: 500, diff: 500 },
-        { varianteId: "vM", tamanho: "M", anterior: 173, atual: 1200, diff: 1027 },
-        { varianteId: "vG", tamanho: "G", anterior: 652, atual: 2000, diff: 1348 },
-        { varianteId: "vGG", tamanho: "GG", anterior: 199, atual: 700, diff: 501 },
-      ],
-    },
-  ],
-};
-
-describe("calcularBlack", () => {
-  const r = calcularBlack(estoque, [dia25]);
-
-  it("remove só o vendido além do estoque real (subido com margem de 5% − site agora)", () => {
-    const por = Object.fromEntries(r.itens.map((i) => [i.tamanho, i.remover]));
-    // P 546 − 27 = 519; M 1128 − 56 = 1072 − 755 = 317; GG 568 − 28 = 540 − 429 = 111.
-    expect(por).toEqual({ P: 519, M: 317, GG: 111 });
-    expect(r.totalRemover).toBe(519 + 317 + 111);
-  });
-
-  it("variante cujo real cobriu as vendas não entra (Leg Day G)", () => {
-    expect(r.itens.some((i) => i.tamanho === "G")).toBe(false);
-  });
-
-  it("guarda o dia 0 e o termo no formato do item do pedido", () => {
-    const m = r.itens.find((i) => i.tamanho === "M")!;
-    expect(m.termo).toBe("Oversized - Leg Day - M");
-    expect(m.diaBombada).toBe("2026-11-25");
-    expect(m.estoqueDia0).toBe(173);
-  });
-
-  it("recebimento confirmado derruba o adicional (lote sai do subido)", () => {
-    const depois = calcularBlack(
-      { ...estoque, produtos: [{ ...estoque.produtos[0], variantes: [{ id: "vM", tamanho: "M", estoque: 755, subido: 700 }] }] },
-      [dia25],
-    );
-    expect(depois.itens).toEqual([]);
-  });
-});
-
-describe("desconsiderar lote", () => {
-  const comLote: EstoqueLoja = {
-    ...estoque,
-    produtos: [
-      {
-        ...estoque.produtos[0],
-        lotesAChegar: [
-          {
-            loteId: "L1",
-            codigo: "3045",
-            status: "Em costura",
-            oficina: "IRAJA",
-            porTamanho: { M: 300, P: 100 },
-            total: 400,
-            subiuNoSite: { em: "2026-11-25T16:00:00.000Z", por: null, estado: "enviado" },
-          },
-          {
-            loteId: "L2",
-            codigo: "3046",
-            status: "Em costura",
-            oficina: "FATTO",
-            porTamanho: { P: 446, M: 828, G: 1411, GG: 568 },
-            total: 3253,
-            subiuNoSite: { em: "2026-11-25T16:00:00.000Z", por: null, estado: "enviado" },
-          },
-        ],
-      },
-    ],
   };
+});
 
-  it("tira as peças do lote do subido: o adicional cai e o lote fica marcado", () => {
-    const r = calcularBlack(comLote, [dia25], new Set(["L1"]));
-    const por = Object.fromEntries(r.itens.map((i) => [i.tamanho, i.remover]));
-    // Só o L2 conta, lote a lote com margem: P 446 − 22 = 424; M 828 − 41 = 787 − 755 = 32; GG 540 − 429 = 111.
-    expect(por).toEqual({ P: 424, M: 32, GG: 111 });
-    expect(r.produtos[0].lotes[0].desconsiderado).toBe(true);
+const { ApiError } = await import("../src/lib/api");
+const { carregarBlack, blackAtivoEmCache, _resetBlack } = await import("../src/services/black");
+const { agruparPorProduto, itensDaFila, tamanhosDaFila } = await import("../src/lib/black");
+const { claimLote, claimNext, claimNextMixed, getQueueCounts, getQueueProducts, getQueueDates } = await import("../src/services/orders");
+
+const item = (varianteId: string, produtoId: string, tamanho: string, excedente: number) => ({
+  varianteId, produtoId, produto: `Prod ${produtoId}`, tamanho, imagemUrl: null,
+  subidoNaoRecebido: 100, siteAgora: 10, excedente, pedidos: 3,
+});
+const resp = (extra: Partial<RespostaBlack> = {}): RespostaBlack => ({
+  ativo: true, validoAte: null, calculadoEm: null,
+  totais: { itens: 2, pecas: 30, pedidos: 7 },
+  itens: [item("v1", "p1", "M", 20), item("v2", "p1", "G", 10)],
+  podeVerLotes: false,
+  ...extra,
+});
+
+describe("serviço do BLACK", () => {
+  beforeEach(() => {
+    chamadas.length = 0;
+    _resetBlack();
+    vi.useRealTimers();
   });
 
-  it("sem desconsiderar a conta não muda", () => {
-    const r = calcularBlack(comLote, [dia25]);
-    // M: (300 − 15) + (828 − 41) = 1072 − 755 = 317, igual à conta pela grade agregada.
-    expect(r.itens.find((i) => i.tamanho === "M")!.remover).toBe(317);
-    expect(r.produtos[0].lotes[0].desconsiderado).toBe(false);
+  it("lê /separacao/black (nunca /loja/*), com cache de 60 s e dedupe em voo", async () => {
+    resposta = async () => resp();
+    const [a, b] = await Promise.all([carregarBlack(), carregarBlack()]);
+    expect(a).toBe(b);
+    await carregarBlack();
+    expect(chamadas.length).toBe(1);
+    expect(chamadas[0][0]).toBe("/separacao/black");
+    expect(chamadas.some(([p]) => p.startsWith("/loja"))).toBe(false);
+    expect(blackAtivoEmCache()).toBe(true);
+  });
+
+  it("recorte por tamanhos vai na query e tem cache próprio", async () => {
+    resposta = async () => resp();
+    await carregarBlack("P,PP");
+    await carregarBlack("P,PP");
+    await carregarBlack();
+    expect(chamadas.length).toBe(2);
+    expect(chamadas[0][1]?.query?.tamanhos).toBe("P,PP");
+  });
+
+  it("depois de 60 s consulta de novo", async () => {
+    vi.useFakeTimers();
+    resposta = async () => resp();
+    await carregarBlack();
+    vi.advanceTimersByTime(61_000);
+    await carregarBlack();
+    expect(chamadas.length).toBe(2);
+  });
+
+  it("404 vira indisponivel e não repete a chamada", async () => {
+    resposta = async () => { throw new ApiError(404, "nf", null); };
+    expect((await carregarBlack()).tipo).toBe("indisponivel");
+    expect((await carregarBlack("M")).tipo).toBe("indisponivel");
+    expect((await carregarBlack(undefined, true)).tipo).toBe("indisponivel");
+    expect(chamadas.length).toBe(1);
+    expect(blackAtivoEmCache()).toBe(false);
+  });
+
+  it("erro de rede usa o último valor e só tenta de novo depois de 60 s", async () => {
+    vi.useFakeTimers();
+    resposta = async () => resp();
+    const ok = await carregarBlack();
+    vi.advanceTimersByTime(61_000);
+    resposta = async () => { throw new Error("rede"); };
+    const e1 = await carregarBlack();
+    expect(e1.tipo).toBe("ok");
+    expect(e1).toBe(ok);
+    await carregarBlack();
+    expect(chamadas.length).toBe(2); // 1 ok + 1 falha; a seguinte veio do cache
+    vi.advanceTimersByTime(61_000);
+    await carregarBlack();
+    expect(chamadas.length).toBe(3);
+  });
+
+  it("erro sem valor anterior devolve erro (também cacheado por 60 s)", async () => {
+    resposta = async () => { throw new Error("rede"); };
+    expect((await carregarBlack()).tipo).toBe("erro");
+    await carregarBlack();
+    expect(chamadas.length).toBe(1);
   });
 });
 
-describe("itensDaFila / excluirComBlack", () => {
-  const r = calcularBlack(estoque, [dia25]);
-
-  it("puros só levam o tamanho da fila (G não casa GG por engano)", () => {
-    expect(itensDaFila(r, "normal", ["GG"]).map((i) => i.termo)).toEqual(["Oversized - Leg Day - GG"]);
-    expect(itensDaFila(r, "total", ["M"])).toHaveLength(3);
+describe("helpers puros", () => {
+  it("tamanhosDaFila: puros recortam, mistos não", () => {
+    expect(tamanhosDaFila("normal", ["p", "PP"])).toBe("P,PP");
+    expect(tamanhosDaFila("total", ["M"])).toBeUndefined();
+    expect(tamanhosDaFila("normal", [])).toBeUndefined();
   });
 
-  it("lote desvinculado do produto não conta", () => {
-    const r = calcularBlack(
-      {
-        ...estoque,
-        produtos: [
-          {
-            ...estoque.produtos[0],
-            lotesAChegar: [
-              {
-                loteId: "X",
-                codigo: "1",
-                status: "Em costura",
-                oficina: null,
-                porTamanho: { P: 546 },
-                total: 546,
-                desvinculado: true,
-                subiuNoSite: { em: "2026-11-25T16:00:00.000Z", por: null, estado: "enviado" },
-              },
-            ],
-          },
-        ],
-      },
-      [dia25],
+  it("itensDaFila: puros só do tamanho; mistos todos", () => {
+    const itens = [item("a", "p", "M", 1), item("b", "p", "G", 1)];
+    expect(itensDaFila(itens, "normal", ["G"]).map((i) => i.varianteId)).toEqual(["b"]);
+    expect(itensDaFila(itens, "total", ["G"]).length).toBe(2);
+  });
+
+  it("agruparPorProduto soma o excedente por tamanho e ordena", () => {
+    const lote = (id: string, produtoId: string, codigo: string) => ({
+      loteId: id, codigo, status: "em_costura", oficina: null, produtoId, produto: `Prod ${produtoId}`,
+      porTamanho: { M: 10 }, total: 10, subiuEm: "2026-11-25T10:00:00Z", parado: false,
+    });
+    const r = agruparPorProduto(
+      [lote("1", "p1", "100"), lote("2", "p1", "20"), lote("3", "p2", "5")],
+      [item("a", "p1", "M", 5), item("b", "p1", "G", 7), item("c", "p2", "M", 1)],
     );
-    expect(r.itens).toEqual([]);
+    expect(r.map((p) => p.produtoId)).toEqual(["p1", "p2"]);
+    expect(r[0].excedente).toBe(12);
+    expect(r[0].excedentePorTamanho).toEqual({ M: 5, G: 7 });
+    expect(r[0].lotes.map((l) => l.codigo)).toEqual(["20", "100"]);
+  });
+});
+
+describe("black nas rotas da fila", () => {
+  beforeEach(() => {
+    chamadas.length = 0;
+    resposta = async () => ({ orders: [], counts: {}, products: [], dates: [] });
   });
 
-  it("respeita o teto do nexus: local primeiro, BLACK pelos maiores", () => {
-    const { termos, foraDoTeto } = excluirComBlack(["Minha exclusão"], r.itens, 2);
-    expect(termos).toEqual(["Minha exclusão", "Oversized - Leg Day - P"]);
-    expect(foraDoTeto).toBe(2);
+  it("vai no body de lote, claim e claim-mixed só quando ligado, e nunca em excludeProducts", async () => {
+    await claimLote({ mode: "normal", sizes: ["M"], filters: { black: true } });
+    await claimNext(["M"], { black: true });
+    await claimNextMixed(["M"], { black: true });
+    for (const [, o] of chamadas) {
+      expect(o?.body?.black).toBe(true);
+      expect(o?.body?.excludeProducts).toBeUndefined();
+    }
+    chamadas.length = 0;
+    await claimLote({ mode: "normal", sizes: ["M"], filters: {} });
+    await claimNext(["M"], {});
+    await claimNextMixed(["M"]);
+    for (const [, o] of chamadas) expect(o?.body && "black" in o.body).toBe(false);
+  });
+
+  it("vai como black=1 na query de queues, queue-products e queue-dates", async () => {
+    await getQueueCounts({ black: true });
+    await getQueueProducts({ mode: "normal", size: "M", filters: { black: true } });
+    await getQueueDates({ mode: "normal", size: "M", filters: { black: true } });
+    for (const [, o] of chamadas) expect(o?.query?.black).toBe("1");
+    chamadas.length = 0;
+    await getQueueCounts({});
+    await getQueueProducts({ mode: "normal", size: "M" });
+    await getQueueDates({ mode: "normal", size: "M" });
+    for (const [, o] of chamadas) expect(o?.query?.black).toBeUndefined();
   });
 });

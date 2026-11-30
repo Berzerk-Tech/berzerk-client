@@ -1,12 +1,12 @@
-// "Ver lotes" do filtro BLACK: por categoria da loja (Oversized - Kit,
-// Oversized Essentials, RUX…), cada produto com quanto o BLACK tira por
-// tamanho e os lotes que subiram no site e ainda não tiveram recebimento
-// confirmado: número, onde está (status + oficina), peças por tamanho e quando
-// subiu. Só leitura. Dados de `services/black.ts` (mesmo cache do filtro).
+// "Ver lotes" do filtro BLACK: cada produto com o excedente por tamanho e os
+// lotes que subiram no site e ainda não tiveram recebimento confirmado: número,
+// onde está (status + oficina), peças por tamanho e quando subiu. Só leitura.
+// Os lotes vêm do Nexus (`GET /separacao/black`, `lotes`); o botão só aparece
+// com `podeVerLotes`.
 
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { carregarBlack, type EstadoBlack } from "../services/black";
-import type { ProdutoBlack } from "../lib/black";
+import { agruparPorProduto } from "../lib/black";
 import { compararTamanhos } from "../lib/tamanhos";
 import { miniatura } from "../lib/imagens";
 
@@ -45,35 +45,27 @@ export function BlackLotesModal({ onClose }: Props) {
     };
   }, [onClose]);
 
-  const grupos = useMemo(() => {
+  const imagens = useMemo(() => {
+    const m = new Map<string, string | null>();
+    if (estado?.tipo === "ok") for (const i of estado.dados.itens) if (i.imagemUrl && !m.get(i.produtoId)) m.set(i.produtoId, i.imagemUrl);
+    return m;
+  }, [estado]);
+
+  const produtos = useMemo(() => {
     if (estado?.tipo !== "ok") return [];
     const q = busca.trim().toLowerCase();
-    const por = new Map<string, ProdutoBlack[]>();
-    for (const p of estado.resumo.produtos) {
-      if (q && !p.produto.toLowerCase().includes(q) && !p.lotes.some((l) => l.codigo.includes(q))) continue;
-      const lista = por.get(p.categoria) ?? [];
-      lista.push(p);
-      por.set(p.categoria, lista);
-    }
-    return [...por.entries()]
-      .map(([categoria, produtos]) => ({
-        categoria,
-        produtos,
-        remover: produtos.reduce((s, p) => s + p.remover, 0),
-        lotes: produtos.reduce((s, p) => s + p.lotes.length, 0),
-        pecas: produtos.reduce((s, p) => s + p.lotes.reduce((t, l) => t + l.total, 0), 0),
-      }))
-      .sort((a, b) => b.remover - a.remover);
+    return agruparPorProduto(estado.dados.lotes ?? [], estado.dados.itens).filter(
+      (p) => !q || p.produto.toLowerCase().includes(q) || p.lotes.some((l) => l.codigo.includes(q)),
+    );
   }, [estado, busca]);
 
   const totais = useMemo(() => {
     if (estado?.tipo !== "ok") return null;
-    const ps = estado.resumo.produtos;
-    const codigos = new Set(ps.flatMap((p) => p.lotes.map((l) => l.codigo)));
+    const lotes = estado.dados.lotes ?? [];
     return {
-      remover: estado.resumo.totalRemover,
-      lotes: codigos.size,
-      pecas: ps.reduce((s, p) => s + p.lotes.reduce((t, l) => t + l.total, 0), 0),
+      excedente: estado.dados.itens.reduce((s, i) => s + i.excedente, 0),
+      lotes: new Set(lotes.map((l) => l.codigo)).size,
+      pecas: lotes.reduce((s, l) => s + l.total, 0),
     };
   }, [estado]);
 
@@ -90,7 +82,7 @@ export function BlackLotesModal({ onClose }: Props) {
         {totais && (
           <p style={hint}>
             {fmt(totais.lotes)} lotes ainda sem recebimento confirmado, {fmt(totais.pecas)} peças. O BLACK tira{" "}
-            <strong>{fmt(totais.remover)}</strong> peças vendidas além do estoque real. Lote recebido sai daqui sozinho.
+            <strong>{fmt(totais.excedente)}</strong> peças vendidas além do estoque real. Lote recebido sai daqui sozinho.
           </p>
         )}
         <input
@@ -102,70 +94,58 @@ export function BlackLotesModal({ onClose }: Props) {
         />
         <div style={lista}>
           {estado === null && <p style={hint}>Carregando…</p>}
-          {estado?.tipo === "sem_permissao" && <p style={hint}>Sem permissão pra ler o estoque da loja.</p>}
+          {estado?.tipo === "indisponivel" && <p style={hint}>Indisponível neste servidor.</p>}
           {estado?.tipo === "erro" && <p style={hint}>Não carregou: {estado.mensagem}</p>}
-          {grupos.map((g) => (
-            <section key={g.categoria} style={grupo}>
-              <div style={grupoHead}>
-                <strong>{g.categoria}</strong>
-                <span style={muted}>
-                  {g.produtos.length} produtos · {g.lotes} lotes · {fmt(g.pecas)} peças
-                </span>
-                <div style={{ flex: 1 }} />
-                <strong style={tira}>−{fmt(g.remover)}</strong>
+          {produtos.map((p) => {
+            const open = aberto === p.produtoId;
+            const img = imagens.get(p.produtoId) ?? null;
+            return (
+              <div key={p.produtoId} style={produtoBox}>
+                <button style={produtoRow} onClick={() => setAberto(open ? null : p.produtoId)}>
+                  {img ? <img src={miniatura(img) ?? undefined} alt="" style={foto} /> : <span style={foto} />}
+                  <span style={{ flex: 1, textAlign: "left" }}>
+                    <span style={{ display: "block", fontWeight: 600 }}>{p.produto}</span>
+                    <span style={muted}>
+                      {p.lotes.length} {p.lotes.length === 1 ? "lote" : "lotes"}
+                      {p.excedente > 0 ? ` · tira ${gradeTexto(p.excedentePorTamanho)}` : " · estoque real cobre as vendas"}
+                    </span>
+                  </span>
+                  <strong style={p.excedente > 0 ? tira : muted}>{p.excedente > 0 ? `−${fmt(p.excedente)}` : "0"}</strong>
+                  <span style={muted}>{open ? "▾" : "▸"}</span>
+                </button>
+                {open && (
+                  <table style={tabela}>
+                    <thead>
+                      <tr>
+                        <th style={th}>Lote</th>
+                        <th style={th}>Onde está</th>
+                        <th style={th}>Peças</th>
+                        <th style={th}>Por tamanho</th>
+                        <th style={th}>Subiu</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {p.lotes.map((l) => (
+                        <tr key={l.loteId}>
+                          <td style={td}>
+                            <strong>{l.codigo}</strong>
+                          </td>
+                          <td style={td}>
+                            {l.status}
+                            {l.oficina ? ` · ${l.oficina}` : ""}
+                            {l.parado ? <span style={parado}> parado</span> : null}
+                          </td>
+                          <td style={td}>{fmt(l.total)}</td>
+                          <td style={td}>{gradeTexto(l.porTamanho)}</td>
+                          <td style={td}>{dataCurta(l.subiuEm)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
               </div>
-              {g.produtos.map((p) => {
-                const chave = `${g.categoria}|${p.produto}`;
-                const open = aberto === chave;
-                return (
-                  <div key={chave} style={produtoBox}>
-                    <button style={produtoRow} onClick={() => setAberto(open ? null : chave)}>
-                      {p.imagemUrl ? <img src={miniatura(p.imagemUrl) ?? undefined} alt="" style={foto} /> : <span style={foto} />}
-                      <span style={{ flex: 1, textAlign: "left" }}>
-                        <span style={{ display: "block", fontWeight: 600 }}>{p.produto}</span>
-                        <span style={muted}>
-                          {p.lotes.length} {p.lotes.length === 1 ? "lote" : "lotes"}
-                          {p.remover > 0 ? ` · tira ${gradeTexto(p.removerPorTamanho)}` : " · estoque real cobre as vendas"}
-                        </span>
-                      </span>
-                      <strong style={p.remover > 0 ? tira : muted}>{p.remover > 0 ? `−${fmt(p.remover)}` : "0"}</strong>
-                      <span style={muted}>{open ? "▾" : "▸"}</span>
-                    </button>
-                    {open && (
-                      <table style={tabela}>
-                        <thead>
-                          <tr>
-                            <th style={th}>Lote</th>
-                            <th style={th}>Onde está</th>
-                            <th style={th}>Peças</th>
-                            <th style={th}>Por tamanho</th>
-                            <th style={th}>Subiu</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {p.lotes.map((l) => (
-                            <tr key={l.codigo}>
-                              <td style={td}>
-                                <strong>{l.codigo}</strong>
-                              </td>
-                              <td style={td}>
-                                {l.status}
-                                {l.oficina ? ` · ${l.oficina}` : ""}
-                                {l.parado ? <span style={parado}> parado</span> : null}
-                              </td>
-                              <td style={td}>{fmt(l.total)}</td>
-                              <td style={td}>{gradeTexto(l.porTamanho)}</td>
-                              <td style={td}>{dataCurta(l.subiuEm)}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    )}
-                  </div>
-                );
-              })}
-            </section>
-          ))}
+            );
+          })}
         </div>
       </div>
     </div>
@@ -214,14 +194,6 @@ const buscaInput: CSSProperties = {
   fontSize: 14,
 };
 const lista: CSSProperties = { flex: 1, overflowY: "auto", display: "flex", flexDirection: "column", gap: 14 };
-const grupo: CSSProperties = { display: "flex", flexDirection: "column", gap: 4 };
-const grupoHead: CSSProperties = {
-  display: "flex",
-  alignItems: "baseline",
-  gap: 10,
-  padding: "6px 2px",
-  borderBottom: "1px solid var(--border-strong)",
-};
 const tira: CSSProperties = { color: "var(--danger-text)", fontVariantNumeric: "tabular-nums" };
 const produtoBox: CSSProperties = { display: "flex", flexDirection: "column" };
 const produtoRow: CSSProperties = {

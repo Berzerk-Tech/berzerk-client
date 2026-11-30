@@ -1,67 +1,66 @@
-// Dados do filtro BLACK (regra em `lib/black.ts`): o estoque da loja agora
-// (`GET /loja/estoque`, com `subido` por variante) + as fotos dos dias de
-// bombada (`GET /loja/historico/dia/:dia`). As duas rotas pedem
-// `relatorios:read`: o papel de separação ganhou essa permissão enquanto o
-// BLACK durar. Sem ela (403), o BLACK fica indisponível e nada muda na fila.
-//
-// Cache em memória: estoque 10 min (o recebimento confirmado aparece no
-// próximo ciclo); as fotos dos dias nunca mudam, então ficam até fechar o app.
+// Dados do filtro BLACK: `GET /separacao/black` (o Nexus calcula; qualquer
+// separadora lê). Cache em módulo de 60 s por recorte de tamanhos, com dedupe
+// de chamada em voo. 404 = Nexus antigo: fica `indisponivel` até fechar o app,
+// sem repetir. Erro de rede: devolve o último valor e só tenta de novo depois
+// de 60 s.
 
 import { ApiError, apiRequest } from "../lib/api";
-import { calcularBlack, DIAS_BOMBADA, type EstoqueLoja, type HistoricoDia, type ResumoBlack } from "../lib/black";
+import type { RespostaBlack } from "../lib/black";
 
-const TTL_ESTOQUE_MS = 10 * 60_000;
+const TTL_MS = 60_000;
 
 export type EstadoBlack =
-  | { tipo: "ok"; resumo: ResumoBlack; atualizadoEm: number }
-  | { tipo: "sem_permissao" }
+  | { tipo: "ok"; dados: RespostaBlack; atualizadoEm: number }
+  | { tipo: "indisponivel" }
   | { tipo: "erro"; mensagem: string };
 
-const historicos = new Map<string, HistoricoDia>();
-// Guarda os dados CRUS e recalcula o resumo a cada chamada. O "Desconsiderar"
-// por lote (`calcularBlack(…, desconsiderados)`) só entra quando a lista morar
-// no nexus: guardada no PC, valeria só na estação de quem clicou.
-let cache: { em: number; estoque: EstoqueLoja; hs: HistoricoDia[] } | null = null;
-const resumir = (c: { estoque: EstoqueLoja; hs: HistoricoDia[] }): ResumoBlack => calcularBlack(c.estoque, c.hs);
-let emVoo: Promise<EstadoBlack> | null = null;
+type Entrada = { em: number; estado: EstadoBlack };
 
-async function historicoDoDia(dia: string): Promise<HistoricoDia | null> {
-  const salvo = historicos.get(dia);
-  if (salvo) return salvo;
-  try {
-    const h = await apiRequest<HistoricoDia>(`/loja/historico/dia/${dia}`);
-    historicos.set(dia, h);
-    return h;
-  } catch (e) {
-    // Dia sem leitura: segue sem a foto (o item fica sem "dia 0", a conta não muda).
-    if (e instanceof ApiError && e.status === 404) return null;
-    throw e;
-  }
+const cache = new Map<string, Entrada>();
+const emVoo = new Map<string, Promise<EstadoBlack>>();
+let indisponivel = false;
+
+/** Só pra teste: zera o módulo. */
+export function _resetBlack(): void {
+  cache.clear();
+  emVoo.clear();
+  indisponivel = false;
 }
 
-/** Resumo do BLACK (com cache). `forcar` ignora o cache do estoque. */
-export function carregarBlack(forcar = false): Promise<EstadoBlack> {
-  if (!forcar && cache && Date.now() - cache.em < TTL_ESTOQUE_MS) {
-    return Promise.resolve({ tipo: "ok", resumo: resumir(cache), atualizadoEm: cache.em });
-  }
-  if (emVoo) return emVoo;
-  emVoo = (async (): Promise<EstadoBlack> => {
+/** BLACK ligado no servidor, pelo último valor em memória (leitura síncrona). */
+export function blackAtivoEmCache(): boolean {
+  for (const e of cache.values()) if (e.estado.tipo === "ok" && e.estado.dados.ativo) return true;
+  return false;
+}
+
+/** Resumo do BLACK (com cache). `tamanhos` recorta itens/totais pela fila; `forcar` ignora o cache. */
+export function carregarBlack(tamanhos?: string, forcar = false): Promise<EstadoBlack> {
+  if (indisponivel) return Promise.resolve({ tipo: "indisponivel" });
+  const chave = tamanhos ?? "";
+  const salvo = cache.get(chave);
+  if (!forcar && salvo && Date.now() - salvo.em < TTL_MS) return Promise.resolve(salvo.estado);
+  const voo = emVoo.get(chave);
+  if (voo) return voo;
+  const p = (async (): Promise<EstadoBlack> => {
     try {
-      const estoque = await apiRequest<EstoqueLoja>("/loja/estoque");
-      const hs: HistoricoDia[] = [];
-      for (const dia of DIAS_BOMBADA) {
-        const h = await historicoDoDia(dia);
-        if (h) hs.push(h);
-      }
-      cache = { em: Date.now(), estoque, hs };
-      return { tipo: "ok", resumo: resumir(cache), atualizadoEm: cache.em };
+      const dados = await apiRequest<RespostaBlack>("/separacao/black", { query: { tamanhos } });
+      const estado: EstadoBlack = { tipo: "ok", dados, atualizadoEm: Date.now() };
+      cache.set(chave, { em: Date.now(), estado });
+      return estado;
     } catch (e) {
-      if (e instanceof ApiError && e.status === 403) return { tipo: "sem_permissao" };
-      if (cache) return { tipo: "ok", resumo: resumir(cache), atualizadoEm: cache.em };
-      return { tipo: "erro", mensagem: e instanceof Error ? e.message : String(e) };
+      if (e instanceof ApiError && e.status === 404) {
+        indisponivel = true;
+        return { tipo: "indisponivel" };
+      }
+      // Falhou: usa o último valor e só tenta de novo daqui a 60 s.
+      const ultimo = salvo?.estado.tipo === "ok" ? salvo.estado : null;
+      const estado: EstadoBlack = ultimo ?? { tipo: "erro", mensagem: e instanceof Error ? e.message : String(e) };
+      cache.set(chave, { em: Date.now(), estado });
+      return estado;
     } finally {
-      emVoo = null;
+      emVoo.delete(chave);
     }
   })();
-  return emVoo;
+  emVoo.set(chave, p);
+  return p;
 }

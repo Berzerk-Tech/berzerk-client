@@ -269,6 +269,12 @@ export type QueueFilters = {
    * Únicos ligada, são os que o gestor devolveu à separação. Nexus ≥ 0.10.32.
    */
   soUnicos?: boolean;
+  /**
+   * Filtro BLACK: o servidor tira da fila os pedidos que marcou
+   * como vendidos além do estoque real. Só vai quando a estação ligou e o
+   * servidor respondeu `ativo`. Não entra em `excludeProducts`.
+   */
+  black?: boolean;
 };
 
 /** Filtros → campos do body do claim (arrays vão como estão). */
@@ -280,6 +286,7 @@ function filtersBody(f?: QueueFilters): Record<string, unknown> {
   if (f.includeProducts?.length) out.includeProducts = f.includeProducts;
   if (f.excludeProducts?.length) out.excludeProducts = f.excludeProducts;
   if (f.soUnicos) out.soUnicos = true;
+  if (f.black) out.black = true;
   if (f.mistosProdutos?.length) {
     out.mistosProdutos = f.mistosProdutos;
     // Sempre junto de `mistosProdutos`: sem ele o nexus segue em P–XG.
@@ -306,6 +313,7 @@ export function getQueueCounts(filters?: QueueFilters, canal?: CanalSeparacao): 
         ? filters.excludeProducts.join(",")
         : undefined,
       soUnicos: filters?.soUnicos ? "true" : undefined,
+      black: filters?.black ? "1" : undefined,
     },
   });
 }
@@ -398,6 +406,7 @@ export function getQueueProducts(params: {
         includeProducts: f?.includeProducts?.length ? f.includeProducts.join(",") : undefined,
         excludeProducts: f?.excludeProducts?.length ? f.excludeProducts.join(",") : undefined,
         soUnicos: f?.soUnicos ? "true" : undefined,
+        black: f?.black ? "1" : undefined,
       },
     }),
   );
@@ -460,6 +469,7 @@ export function getQueueDates(params: {
         includeProducts: f?.includeProducts?.length ? f.includeProducts.join(",") : undefined,
         excludeProducts: f?.excludeProducts?.length ? f.excludeProducts.join(",") : undefined,
         soUnicos: f?.soUnicos ? "true" : undefined,
+        black: f?.black ? "1" : undefined,
       },
     }),
   );
