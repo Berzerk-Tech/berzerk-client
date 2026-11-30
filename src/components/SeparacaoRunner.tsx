@@ -1844,6 +1844,9 @@ export function SeparacaoRunner({
   // ou filtros) — sem isso a tecla vaza por trás do modal e mexe na mesa por
   // baixo dele (ex.: "k" com o modal de faltantes aberto podia concluir o
   // MESMO pedido que estava sendo marcado como ruptura).
+  // Diálogos da peça em falta (declarados aqui porque o efeito dos atalhos abaixo os lê).
+  const [devolverFaltaOpen, setDevolverFaltaOpen] = useState(false);
+  const [faltouItem, setFaltouItem] = useState<OrderItem | null>(null);
   useEffect(() => {
     const modalAberto =
       supervisorOpen ||
@@ -1853,7 +1856,9 @@ export function SeparacaoRunner({
       reposicaoOpen ||
       faltantesOpen ||
       filtersOpen ||
-      confirmFaltam !== null;
+      confirmFaltam !== null ||
+      faltouItem !== null ||
+      devolverFaltaOpen;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
@@ -1907,6 +1912,8 @@ export function SeparacaoRunner({
     faltantesOpen,
     filtersOpen,
     confirmFaltam,
+    faltouItem,
+    devolverFaltaOpen,
     avisoAwb,
     restartLeitura,
     liberarOuConcluir,
@@ -2012,7 +2019,6 @@ export function SeparacaoRunner({
     [faltaIds, idsProtegidosDaFalta],
   );
   // === Peça em falta no galpão: devolver os pedidos e marcar/tirar direto do card ===
-  const [devolverFaltaOpen, setDevolverFaltaOpen] = useState(false);
   const [devolvendoFalta, setDevolvendoFalta] = useState(false);
   const [semRotaDevolverFalta, setSemRotaDevolverFalta] = useState(false);
   const podeDevolverEmFalta =
@@ -2054,7 +2060,6 @@ export function SeparacaoRunner({
     }
   };
 
-  const [faltouItem, setFaltouItem] = useState<OrderItem | null>(null);
   const [faltouNivel, setFaltouNivel] = useState<"bancada" | "fabrica">("bancada");
   const aplicarGalpao = (g: ExclusoesGlobais) => {
     globaisRef.current = g;

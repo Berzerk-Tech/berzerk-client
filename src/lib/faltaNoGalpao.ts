@@ -14,8 +14,22 @@ import { produtoDe } from "./mistos";
 
 type ItemMinimo = Pick<OrderItem, "nome" | "tamanho"> & Partial<OrderItem>;
 
+type Efetivo = { texto: string; tamanho: string | null };
+// O efetivo de um termo não muda enquanto o objeto é o mesmo: sem este cache o casamento refazia regex por
+// item × termo (1.000 pedidos × 70 termos travavam a mesa ~100 ms por passada, várias por atualização).
+const efetivos = new WeakMap<ExclusaoGlobal, Efetivo>();
+
 /** Tamanho e texto efetivos do termo (o texto sem sufixo de tamanho só quando o campo `tamanho` manda). */
-function termoEfetivo(t: ExclusaoGlobal): { texto: string; tamanho: string | null } {
+function termoEfetivo(t: ExclusaoGlobal): Efetivo {
+  let ef = efetivos.get(t);
+  if (!ef) {
+    ef = calcularEfetivo(t);
+    efetivos.set(t, ef);
+  }
+  return ef;
+}
+
+function calcularEfetivo(t: ExclusaoGlobal): Efetivo {
   const texto = (t.produto || t.termo).trim().toLowerCase();
   const doCampo = canonicalizeTamanho(t.tamanho);
   if (doCampo) return { texto, tamanho: doCampo };
