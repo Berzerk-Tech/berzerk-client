@@ -18,7 +18,11 @@ export type EstadoBlack =
   | { tipo: "erro"; mensagem: string };
 
 const historicos = new Map<string, HistoricoDia>();
-let cache: { em: number; resumo: ResumoBlack } | null = null;
+// Guarda os dados CRUS e recalcula o resumo a cada chamada. O "Desconsiderar"
+// por lote (`calcularBlack(…, desconsiderados)`) só entra quando a lista morar
+// no nexus: guardada no PC, valeria só na estação de quem clicou.
+let cache: { em: number; estoque: EstoqueLoja; hs: HistoricoDia[] } | null = null;
+const resumir = (c: { estoque: EstoqueLoja; hs: HistoricoDia[] }): ResumoBlack => calcularBlack(c.estoque, c.hs);
 let emVoo: Promise<EstadoBlack> | null = null;
 
 async function historicoDoDia(dia: string): Promise<HistoricoDia | null> {
@@ -38,7 +42,7 @@ async function historicoDoDia(dia: string): Promise<HistoricoDia | null> {
 /** Resumo do BLACK (com cache). `forcar` ignora o cache do estoque. */
 export function carregarBlack(forcar = false): Promise<EstadoBlack> {
   if (!forcar && cache && Date.now() - cache.em < TTL_ESTOQUE_MS) {
-    return Promise.resolve({ tipo: "ok", resumo: cache.resumo, atualizadoEm: cache.em });
+    return Promise.resolve({ tipo: "ok", resumo: resumir(cache), atualizadoEm: cache.em });
   }
   if (emVoo) return emVoo;
   emVoo = (async (): Promise<EstadoBlack> => {
@@ -49,12 +53,11 @@ export function carregarBlack(forcar = false): Promise<EstadoBlack> {
         const h = await historicoDoDia(dia);
         if (h) hs.push(h);
       }
-      const resumo = calcularBlack(estoque, hs);
-      cache = { em: Date.now(), resumo };
-      return { tipo: "ok", resumo, atualizadoEm: cache.em };
+      cache = { em: Date.now(), estoque, hs };
+      return { tipo: "ok", resumo: resumir(cache), atualizadoEm: cache.em };
     } catch (e) {
       if (e instanceof ApiError && e.status === 403) return { tipo: "sem_permissao" };
-      if (cache) return { tipo: "ok", resumo: cache.resumo, atualizadoEm: cache.em };
+      if (cache) return { tipo: "ok", resumo: resumir(cache), atualizadoEm: cache.em };
       return { tipo: "erro", mensagem: e instanceof Error ? e.message : String(e) };
     } finally {
       emVoo = null;
