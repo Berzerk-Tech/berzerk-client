@@ -91,9 +91,9 @@ import { PickingFiltersModal, emptyFilters, loadFilters, saveFilters, type Aba }
 import { chaveMisto, ordenarLoteMistos, pedidoMistoDoLote, produtosJaTirados } from "../lib/mistos";
 import { motivoDaFalhaDoLote, prepararFiltroDaNovaLista, reservarComRollback, type ReservaMistosResultado } from "../lib/reservaMistos";
 import { ApiError } from "../lib/api";
-import { excluirComBlack, itensDaFila, type ItemBlack } from "../lib/black";
-import { carregarBlack, type EstadoBlack } from "../services/black";
-import { useBlackLigado } from "../lib/blackPreferencia";
+import { tamanhosDaFila } from "../lib/black";
+import { blackAtivoEmCache, carregarBlack, type EstadoBlack } from "../services/black";
+import { blackLigado, useBlackLigado } from "../lib/blackPreferencia";
 import { SeloVariante } from "./SeloVariante";
 import { varianteNumerada } from "../lib/varianteNumerada";
 import {
@@ -380,15 +380,15 @@ function comGateMistos(f: QueueFilters, suporta: boolean): QueueFilters {
 }
 
 /**
- * Filtro BLACK (`lib/black.ts`): com ele ligado, os itens vendidos além do
- * estoque real entram no Filtro Exclusão — no body do claim (o nexus não
- * conhece o BLACK) e no recorte em memória. Desligado ou sem dados = intacto.
+ * Filtro BLACK: o Nexus marca os pedidos vendidos além do estoque real e tira
+ * da fila quem leva `black: true`. Só liga com a preferência da estação E o
+ * servidor respondendo `ativo`; nada vai pra `excludeProducts`.
  */
-function comBlack(f: QueueFilters, itens: ItemBlack[]): QueueFilters {
-  if (itens.length === 0) return f;
-  return { ...f, excludeProducts: excluirComBlack(f.excludeProducts, itens).termos };
+function comBlack(f: QueueFilters, ligado: boolean): QueueFilters {
+  return ligado ? { ...f, black: true } : f;
 }
-const SEM_ITENS_BLACK: ItemBlack[] = [];
+/** Leitura síncrona (localStorage + último valor do servidor): vale mesmo antes do próximo render. */
+const blackAgora = () => blackLigado() && blackAtivoEmCache();
 
 /** Array vazio ESTÁVEL (referência fixa) pros memos que dependem dele. */
 const SEM_PRODUTOS: string[] = [];
@@ -619,20 +619,13 @@ export function SeparacaoRunner({
   const marcarEscritaPropria = useCallback((salvando: boolean) => {
     salvandoGlobalRef.current = salvando ? Number.MAX_SAFE_INTEGER : Date.now() + 4000;
   }, []);
-  // BLACK: estado da busca (estoque da loja + fotos dos dias de bombada) e os
-  // itens que valem pra ESTA fila. `blackRef` é o que o claim e o recorte leem.
-  // Liga/desliga é da ESTAÇÃO (tela "Escolha a fila" e Filtro Inteligente), não da fila.
+  // BLACK: o Nexus calcula (`GET /separacao/black`); aqui só o estado pro chip
+  // e o liga/desliga. Liga/desliga é da ESTAÇÃO (tela "Escolha a fila" e Filtro
+  // Inteligente), não da fila.
   const [blackOn] = useBlackLigado();
   const [blackEstado, setBlackEstado] = useState<EstadoBlack | null>(null);
-  const itensBlack = useMemo(
-    () =>
-      blackOn && blackEstado?.tipo === "ok"
-        ? itensDaFila(blackEstado.resumo, queue.mode, queue.sizes)
-        : SEM_ITENS_BLACK,
-    [blackOn, blackEstado, queue.mode, queue.sizes],
-  );
-  const blackRef = useRef(itensBlack);
-  blackRef.current = itensBlack;
+  const blackAtivo = blackOn && blackAtivoEmCache();
+  const blackPedidosFora = blackAtivo && blackEstado?.tipo === "ok" ? blackEstado.dados.totais.pedidos : null;
   const suportaMistos = useMemo(() => nexusSuportaMistos(lote), [lote]);
   const suportaMistosRef = useRef(suportaMistos);
   suportaMistosRef.current = suportaMistos;
@@ -647,8 +640,8 @@ export function SeparacaoRunner({
   locaisRef.current = filtrosLocais;
   /** O que recorta em memória: local (com o Filtro Mistos gateado pelo suporte) ∪ galpão. */
   const filtrosEfetivos = useMemo(
-    () => comGlobais(comBlack(comGateMistos(filters, suportaMistos), itensBlack), termosDoGalpao),
-    [filters, suportaMistos, termosDoGalpao, itensBlack],
+    () => comGlobais(comBlack(comGateMistos(filters, suportaMistos), blackAtivo), termosDoGalpao),
+    [filters, suportaMistos, termosDoGalpao, blackAtivo],
   );
   const efetivosRef = useRef(filtrosEfetivos);
   efetivosRef.current = filtrosEfetivos;
@@ -801,7 +794,7 @@ export function SeparacaoRunner({
           claimLote({
             mode: queue.mode,
             sizes: queue.sizes,
-            filters: comBlack(locaisRef.current, blackRef.current),
+            filters: comBlack(locaisRef.current, blackAgora()),
             canal: queue.canal,
             ...(opts?.novaLista ? { novaLista: true } : {}),
             // Teto do lote só nos mistos; nos puros nunca vai.
@@ -874,7 +867,7 @@ export function SeparacaoRunner({
         // O gate do Filtro Mistos se decide pelo lote que ACABOU de chegar (no
         // primeiro claim o lote anterior era vazio e a ref ainda estava sem ele).
         const filtrosAgora = comGlobais(
-          comBlack(comGateMistos(locaisRef.current, nexusSuportaMistos(orders)), blackRef.current),
+          comBlack(comGateMistos(locaisRef.current, nexusSuportaMistos(orders)), blackAgora()),
           termosGlobais(globaisRef.current),
         );
         efetivosRef.current = filtrosAgora;
@@ -955,7 +948,15 @@ export function SeparacaoRunner({
     // Data escolhida na seleção das filas: a posse que ela já tinha de outro
     // dia volta pra fila e o lote é puxado de novo com a data (uma vez só).
     const aplicarDataDaEntrada = !!dataInicial && !pedidoInicial && !entradaAjustadaRef.current;
-    void puxarLote().then(() => {
+    // BLACK ligado nesta estação: a primeira puxada espera (até 3 s) o resumo do servidor, senão o lote
+    // de entrada sairia sem o `black: true` e traria pedido que espera lote.
+    // Com o BLACK desligado a puxada é imediata, como sempre foi.
+    const primeiraPuxada = blackLigado()
+      ? Promise.race([carregarBlack(tamanhosDaFila(queue.mode, queue.sizes)), new Promise((r) => setTimeout(r, 3000))])
+          .catch(() => undefined)
+          .then(() => puxarLote())
+      : puxarLote();
+    void primeiraPuxada.then(() => {
       if (!aplicarDataDaEntrada || entradaAjustadaRef.current) return;
       entradaAjustadaRef.current = true;
       trocarFiltroDevolvendoRef.current();
@@ -1012,7 +1013,7 @@ export function SeparacaoRunner({
             const propria = Date.now() < salvandoGlobalRef.current;
             const frase = !propria && antes && g ? avisoDeMudancaNoGalpao(antes, g.termos, loteRef.current) : null;
             if (!propria) showNotice(frase ?? "Exclusão do galpão atualizada.");
-            efetivosRef.current = comGlobais(comBlack(locaisRef.current, blackRef.current), termosGlobais(g));
+            efetivosRef.current = comGlobais(comBlack(locaisRef.current, blackAgora()), termosGlobais(g));
             void puxarLote({ preservarAtual: true });
           }
         })
@@ -1038,51 +1039,27 @@ export function SeparacaoRunner({
     };
   }, [puxarLote, showNotice]);
 
-  // BLACK ligado: busca os dados (cache de 10 min no service) e repete a cada
-  // 10 min — recebimento confirmado tira itens do BLACK sozinho. Quando o
-  // conjunto de termos muda, refaz o lote pra o servidor aplicar o recorte novo.
-  const assinaturaBlack = useMemo(() => itensBlack.map((i) => i.termo).join("|"), [itensBlack]);
-  const assinaturaBlackRef = useRef<string | null>(null);
+  // BLACK ligado: lê o resumo do servidor (cache de 60 s no service) pro chip e
+  // pro `blackAtivo`. O recorte em si é do servidor a cada puxada: mudar o
+  // resumo não refaz o lote por conta própria.
+  const tamanhosBlack = useMemo(() => tamanhosDaFila(queue.mode, queue.sizes), [queue.mode, queue.sizes]);
   useEffect(() => {
-    if (!blackOn) return;
+    if (!blackOn) {
+      setBlackEstado(null);
+      return;
+    }
     let vivo = true;
-    const buscar = (forcar: boolean) =>
-      carregarBlack(forcar).then((e) => {
+    const buscar = () =>
+      carregarBlack(tamanhosBlack).then((e) => {
         if (vivo) setBlackEstado(e);
       });
-    void buscar(false);
-    const t = setInterval(() => void buscar(true), 10 * 60_000);
+    void buscar();
+    const t = setInterval(() => void buscar(), 60_000);
     return () => {
       vivo = false;
       clearInterval(t);
     };
-  }, [blackOn]);
-  useEffect(() => {
-    if (!blackOn) {
-      // Desligou com o BLACK já aplicado: repõe o lote sem o recorte.
-      const tinha = !!assinaturaBlackRef.current;
-      assinaturaBlackRef.current = null;
-      if (tinha) void puxarLote({ preservarAtual: true });
-      return;
-    }
-    const antes = assinaturaBlackRef.current;
-    assinaturaBlackRef.current = assinaturaBlack;
-    if (antes === assinaturaBlack || (antes === null && !assinaturaBlack)) return;
-    // Os dados costumam chegar com o 1º claim ainda em voo, e o `puxarLote`
-    // de fundo cede a vez a ele: espera terminar (até ~15 s) e repõe com o recorte novo.
-    let t: ReturnType<typeof setTimeout> | null = null;
-    const tentar = (n: number) => {
-      if ((puxandoRef.current || completingRef.current) && n < 30) {
-        t = setTimeout(() => tentar(n + 1), 500);
-        return;
-      }
-      void puxarLote({ preservarAtual: true });
-    };
-    tentar(0);
-    return () => {
-      if (t) clearTimeout(t);
-    };
-  }, [assinaturaBlack, blackOn, puxarLote]);
+  }, [blackOn, tamanhosBlack]);
 
   /**
    * Avisa o servidor que a conferência deste pedido COMEÇOU
@@ -2064,7 +2041,7 @@ export function SeparacaoRunner({
   const aplicarGalpao = (g: ExclusoesGlobais) => {
     globaisRef.current = g;
     setExclusoesGlobais(g);
-    efetivosRef.current = comGlobais(comBlack(locaisRef.current, blackRef.current), termosGlobais(g));
+    efetivosRef.current = comGlobais(comBlack(locaisRef.current, blackAgora()), termosGlobais(g));
     void puxarLote({ preservarAtual: true });
   };
   const faltouConfirmar = async () => {
@@ -2212,7 +2189,7 @@ export function SeparacaoRunner({
     // (`locaisRef` vai no body do claim, `efetivosRef` recorta em memória).
     locaisRef.current = f;
     const fe = comGlobais(
-      comBlack(comGateMistos(f, suportaMistosRef.current), blackRef.current),
+      comBlack(comGateMistos(f, suportaMistosRef.current), blackAgora()),
       termosGlobais(globaisRef.current),
     );
     efetivosRef.current = fe;
@@ -2477,6 +2454,11 @@ export function SeparacaoRunner({
         >
           Filtros{filtrosAtivos > 0 ? ` (${filtrosAtivos})` : ""}
         </button>
+        {blackPedidosFora !== null && (
+          <span style={blackChipBarra} data-testid="chip-black">
+            BLACK · {blackPedidosFora.toLocaleString("pt-BR")} {blackPedidosFora === 1 ? "pedido fora" : "pedidos fora"}
+          </span>
+        )}
         <button style={topBarBtn} onClick={() => setHistoryOpen(true)}>
           🕐 Histórico
         </button>
@@ -5570,6 +5552,17 @@ const topBarBtn: CSSProperties = {
   fontSize: 12,
   fontWeight: 700,
   cursor: "pointer",
+  whiteSpace: "nowrap",
+};
+
+/** Chip discreto do BLACK: informa, não é botão. */
+const blackChipBarra: CSSProperties = {
+  padding: "6px 10px",
+  border: "1px solid var(--border)",
+  borderRadius: 999,
+  color: "var(--text-muted)",
+  fontSize: 11,
+  fontWeight: 600,
   whiteSpace: "nowrap",
 };
 

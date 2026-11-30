@@ -74,7 +74,7 @@ import {
 import { getLabelPrinter } from "../services/printerConfig";
 import { mensagemDeImpressao, temImpressora } from "../lib/mensagemImpressao";
 import { carregarBlack, type EstadoBlack } from "../services/black";
-import { itensDaFila } from "../lib/black";
+import { itensDaFila, ordenarItens, tamanhosDaFila as tamanhosParaBlack } from "../lib/black";
 import { blackLigado, definirBlack } from "../lib/blackPreferencia";
 import {
   getQueueProducts,
@@ -216,23 +216,29 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, onSalvand
   const [include, setInclude] = useState<string[]>(filters.includeProducts ?? []);
   const [mistos, setMistos] = useState<string[]>(filters.mistosProdutos ?? []);
   const [abaSel, setAba] = useState<Aba>(abaInicial);
-  // Filtro BLACK (`lib/black.ts`): botão da aba Exclusão; o resumo é só pra tela.
-  // O liga/desliga é da estação (`lib/blackPreferencia.ts`): vale em todas as filas, gravado ao aplicar.
+  // Filtro BLACK: o Nexus calcula e marca os pedidos (`GET /separacao/black`); aqui só o
+  // liga/desliga da estação (`lib/blackPreferencia.ts`, gravado ao aplicar) e o resumo desta fila.
   const [black, setBlack] = useState<boolean>(blackLigado);
   const [blackEstado, setBlackEstado] = useState<EstadoBlack | null>(null);
+  const tamanhosBlack = useMemo(
+    () => (queue ? tamanhosParaBlack(queue.mode === "total" ? "total" : "normal", queue.sizes ?? [queue.size]) : undefined),
+    [queue],
+  );
   useEffect(() => {
     let vivo = true;
-    void carregarBlack().then((e) => {
+    void carregarBlack(tamanhosBlack).then((e) => {
       if (vivo) setBlackEstado(e);
     });
     return () => {
       vivo = false;
     };
-  }, []);
+  }, [tamanhosBlack]);
   const blackDaFila = useMemo(
     () =>
       blackEstado?.tipo === "ok" && queue
-        ? itensDaFila(blackEstado.resumo, queue.mode === "total" ? "total" : "normal", queue.sizes ?? [queue.size])
+        ? ordenarItens(
+            itensDaFila(blackEstado.dados.itens, queue.mode === "total" ? "total" : "normal", queue.sizes ?? [queue.size]),
+          )
         : [],
     [blackEstado, queue],
   );
@@ -1325,7 +1331,7 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, onSalvand
                       onClick={() => setBlack((v) => !v)}
                       role="switch"
                       aria-checked={black}
-                      disabled={blackEstado?.tipo === "sem_permissao"}
+                      disabled={blackEstado?.tipo === "indisponivel"}
                       title="BLACK: esconde o que foi vendido além do estoque real"
                     >
                       <span style={black ? swTrackOn : swTrackOff} aria-hidden="true">
@@ -1336,17 +1342,17 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, onSalvand
                     <small style={mistosSmall}>
                       {blackEstado === null
                         ? "carregando…"
-                        : blackEstado.tipo === "sem_permissao"
-                          ? "sem permissão pra ler o estoque da loja"
+                        : blackEstado.tipo === "indisponivel"
+                          ? "indisponível neste servidor"
                           : blackEstado.tipo === "erro"
                             ? `não carregou: ${blackEstado.mensagem}`
-                            : blackDaFila.length === 0
-                              ? "nada a esconder nesta fila"
-                              : `${blackDaFila.length} itens, ${blackDaFila
-                                  .reduce((s, i) => s + i.remover, 0)
-                                  .toLocaleString("pt-BR")} peças vendidas sem estoque real`}
+                            : !blackEstado.dados.ativo
+                              ? "desligado pela gestão"
+                              : blackEstado.dados.totais.pedidos === 0
+                                ? "nada a esconder nesta fila"
+                                : `${blackEstado.dados.totais.pedidos.toLocaleString("pt-BR")} pedidos fora · ${blackEstado.dados.totais.pecas.toLocaleString("pt-BR")} peças vendidas além do estoque real`}
                     </small>
-                    {blackDaFila.length > 0 && (
+                    {blackEstado?.tipo === "ok" && blackEstado.dados.ativo && blackDaFila.length > 0 && (
                       <button style={limparBtn} onClick={() => setBlackAberto((v) => !v)}>
                         {blackAberto ? "Ocultar lista" : "Ver lista"}
                       </button>
@@ -1355,12 +1361,14 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, onSalvand
                   {blackAberto && blackDaFila.length > 0 && (
                     <div style={blackLista}>
                       {blackDaFila.map((i) => (
-                        <div key={i.termo} style={blackLinha}>
-                          <span style={{ flex: 1 }}>{i.termo}</span>
-                          <span style={mistosSmall}>
-                            real {i.estoqueDia0 ?? "?"} · site {i.siteAgora} · a chegar {i.aindaNaoRecebido}
+                        <div key={i.varianteId} style={blackLinha}>
+                          <span style={{ flex: 1 }}>
+                            {i.produto} - {i.tamanho}
                           </span>
-                          <strong style={{ minWidth: 64, textAlign: "right" }}>−{i.remover}</strong>
+                          <span style={mistosSmall}>
+                            subiu {i.subidoNaoRecebido} · site {i.siteAgora} · faltam {i.excedente} · {i.pedidos}{" "}
+                            {i.pedidos === 1 ? "pedido" : "pedidos"}
+                          </span>
                         </div>
                       ))}
                     </div>
