@@ -25,6 +25,19 @@ export const DIAS_BOMBADA = ["2026-11-25", "2026-11-26", "2026-11-27"] as const;
 /** Entrada mínima num dia de bombada pra contar como "subiu" (ruído de recebimento normal fica fora). */
 export const MINIMO_SUBIDA = 50;
 
+/**
+ * Margem do "Subir no site" (30/11, Lucas): por tamanho a subida retém
+ * floor(peças × margem%) e manda o resto pra Shopify (padrão do nexus: 5%).
+ * O "subido" do estoque da loja é a GRADE do lote; o que entrou no site é a
+ * grade menos a margem. Sem isto o BLACK tirava ~5% a mais.
+ */
+export const MARGEM_SUBIDA_PCT = 5;
+
+/** Peças que de fato subiram pro site de uma grade, depois da margem. */
+export function subiuComMargem(grade: number, margemPct = MARGEM_SUBIDA_PCT): number {
+  return grade - Math.floor((grade * margemPct) / 100);
+}
+
 /** Teto do `excludeProducts` no body do claim (zod do nexus: máx. 100). */
 export const MAX_TERMOS_NEXUS = 100;
 
@@ -43,6 +56,7 @@ export type EstoqueLote = {
   porTamanho: Record<string, number>;
   total: number;
   pipelineParado?: boolean;
+  desvinculado?: boolean;
   recebido?: boolean;
   subiuNoSite?: { em: string; por: string | null; estado: string } | null;
 };
@@ -80,6 +94,9 @@ export type ItemBlack = {
 
 /** Lote que subiu no site e ainda não teve recebimento confirmado ("Ver lotes"). */
 export type LoteBlack = {
+  loteId: string;
+  /** Marcado em "Desconsiderar": as peças dele contam como já na bancada. */
+  desconsiderado: boolean;
   codigo: string;
   status: string;
   oficina: string | null;
@@ -107,8 +124,16 @@ export type ResumoBlack = {
   lidoEm: string | null;
 };
 
-/** Calcula o BLACK a partir do estoque da loja agora + as fotos dos dias de bombada. */
-export function calcularBlack(estoque: EstoqueLoja, historicos: HistoricoDia[]): ResumoBlack {
+/**
+ * Calcula o BLACK a partir do estoque da loja agora + as fotos dos dias de bombada.
+ * `desconsiderados` (ids de lote): as peças desses lotes saem do "subido" da
+ * variante, como se já estivessem na bancada (chegou por fora, manual).
+ */
+export function calcularBlack(
+  estoque: EstoqueLoja,
+  historicos: HistoricoDia[],
+  desconsiderados: ReadonlySet<string> = new Set(),
+): ResumoBlack {
   const dias = [...historicos].sort((a, b) => a.dia.localeCompare(b.dia));
   // Primeira bombada de cada variante: foto da véspera (`anterior`) e quanto subiu.
   const bombada = new Map<string, { dia: string; anterior: number; diff: number }>();
@@ -123,8 +148,23 @@ export function calcularBlack(estoque: EstoqueLoja, historicos: HistoricoDia[]):
   }
   const itens: ItemBlack[] = [];
   for (const p of estoque.produtos) {
+    // Com os lotes na resposta, o subido real de cada tamanho = Σ (grade − margem)
+    // dos lotes subidos, não recebidos e não desconsiderados (lote a lote, como a
+    // subida arredonda). Sem os lotes, cai na grade agregada menos a margem.
+    const lotesSubidos = (p.lotesAChegar ?? []).filter((l) => l.subiuNoSite && !l.recebido && !l.desvinculado);
+    const porLote: Record<string, number> = {};
+    for (const l of lotesSubidos) {
+      if (desconsiderados.has(l.loteId)) continue;
+      for (const [t, n] of Object.entries(l.porTamanho)) {
+        const k = t.trim().toUpperCase();
+        porLote[k] = (porLote[k] ?? 0) + subiuComMargem(n);
+      }
+    }
     for (const v of p.variantes) {
-      const subido = v.subido ?? 0;
+      const k = v.tamanho.trim().toUpperCase();
+      const doServidor = v.subido ?? 0;
+      const subido =
+        Array.isArray(p.lotesAChegar) ? Math.min(doServidor, porLote[k] ?? 0) : subiuComMargem(doServidor);
       if (subido <= 0) continue;
       const siteAgora = Math.max(0, v.estoque ?? 0);
       const remover = Math.max(0, subido - siteAgora);
@@ -148,8 +188,10 @@ export function calcularBlack(estoque: EstoqueLoja, historicos: HistoricoDia[]):
   const produtos: ProdutoBlack[] = [];
   for (const p of estoque.produtos) {
     const lotes = (p.lotesAChegar ?? [])
-      .filter((l) => l.subiuNoSite && !l.recebido)
+      .filter((l) => l.subiuNoSite && !l.recebido && !l.desvinculado)
       .map((l) => ({
+        loteId: l.loteId,
+        desconsiderado: desconsiderados.has(l.loteId),
         codigo: l.codigo,
         status: l.status,
         oficina: l.oficina,

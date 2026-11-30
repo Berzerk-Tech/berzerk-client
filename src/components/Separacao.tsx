@@ -37,6 +37,7 @@ import {
   filaMercadoLivreDesligada,
   getEntregaEmMaos,
   getMeusPedidos,
+  getMe,
   getQueueCounts,
   pedidoIndisponivel,
   releaseSeparacao,
@@ -107,7 +108,22 @@ export function Separacao({ onBack }: Props) {
   blackOnRef.current = blackOn;
   const deltaBlackRef = useRef<{ em: number; canal: string; sizes: Record<string, number>; mixed: Record<string, number> } | null>(null);
   const [verLotesBlack, setVerLotesBlack] = useState(false);
-  const [blackInfo, setBlackInfo] = useState<{ escondidos: number } | { erro: string } | null>(null);
+  // "Ver lotes" é da gestão do CD (`separacao:manage` ou `*`), como o order bump dos Únicos.
+  const [podeVerLotes, setPodeVerLotes] = useState(false);
+  useEffect(() => {
+    let vivo = true;
+    getMe()
+      .then((me) => {
+        if (vivo) setPodeVerLotes(me.permissions.includes("*") || me.permissions.includes("separacao:manage"));
+      })
+      .catch(() => {
+        /* sem /me: botão fica escondido */
+      });
+    return () => {
+      vivo = false;
+    };
+  }, []);
+  const [blackInfo, setBlackInfo] = useState<{ escondidos: number } | { erro: string } | { calculando: true } | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   /**
    * API fora do ar / rede / 5xx: sem isto a tela mostrava "0 pedidos" e a
@@ -193,6 +209,12 @@ export function Separacao({ onBack }: Props) {
     const aplicarBlack = async (c: QueueCounts): Promise<QueueCounts> => {
       const d0 = deltaBlackRef.current;
       if (!d0 || d0.canal !== canal || Date.now() - d0.em > 2 * 60_000) {
+        // Primeira conta (ou vencida) leva umas 6 contagens: sem nenhuma conta
+        // anterior, mostra já os números normais e avisa que o BLACK vem aí.
+        if (!d0 || d0.canal !== canal) {
+          setCounts(c);
+          setBlackInfo({ calculando: true });
+        }
         const e = await carregarBlack();
         if (e.tipo !== "ok") {
           setBlackInfo({ erro: e.tipo === "sem_permissao" ? "sem permissão pra ler o estoque da loja" : e.mensagem });
@@ -712,36 +734,43 @@ export function Separacao({ onBack }: Props) {
           )}
         </div>
 
-        <div style={tabsRow}>
-          <button
-            onClick={() => {
-              const v = !blackOn;
-              deltaBlackRef.current = null;
-              setBlackInfo(null);
-              setBlackOn(v);
-              setCounts(null);
-              // Recarrega já com (ou sem) o BLACK.
-              setTimeout(() => recarregarRef.current(), 0);
-            }}
-            style={blackOn ? blackBtnOn : blackBtnOff}
-            role="switch"
-            aria-checked={blackOn}
-            title="BLACK: esconde os pedidos vendidos além do estoque real (peças subidas no site e ainda não recebidas)"
-          >
-            BLACK {blackOn ? "ligado" : "desligado"}
-          </button>
-          {blackOn && (
-            <button style={blackBtnOff} onClick={() => setVerLotesBlack(true)}>
-              Ver lotes
+        <div style={blackRow}>
+          <div style={blackBotoes}>
+            <button
+              onClick={() => {
+                const v = !blackOn;
+                deltaBlackRef.current = null;
+                setBlackInfo(null);
+                setBlackOn(v);
+                setCounts(null);
+                // Recarrega já com (ou sem) o BLACK.
+                setTimeout(() => recarregarRef.current(), 0);
+              }}
+              style={blackOn ? blackChipOn : blackChip}
+              role="switch"
+              aria-checked={blackOn}
+              title="Esconde os pedidos vendidos além do estoque real (peças subidas no site e ainda não recebidas)"
+            >
+              <span style={blackOn ? blackPontoOn : blackPonto} aria-hidden="true" />
+              BLACK
             </button>
-          )}
-          {verLotesBlack && <BlackLotesModal onClose={() => setVerLotesBlack(false)} />}
+            {blackOn && podeVerLotes && (
+              <button style={blackChip} onClick={() => setVerLotesBlack(true)}>
+                Ver lotes
+              </button>
+            )}
+          </div>
           {blackOn && blackInfo && (
             <span style={totalHint}>
               {"erro" in blackInfo
                 ? `BLACK sem dados: ${blackInfo.erro}`
-                : `${blackInfo.escondidos} pedidos escondidos pelo BLACK`}
+                : "calculando" in blackInfo
+                  ? "calculando o BLACK… (os números ainda estão sem ele)"
+                  : `${blackInfo.escondidos} pedidos escondidos pelo BLACK`}
             </span>
+          )}
+          {verLotesBlack && (
+            <BlackLotesModal onClose={() => setVerLotesBlack(false)} />
           )}
         </div>
 
@@ -1310,21 +1339,24 @@ const tabsRow: CSSProperties = {
   gap: 8,
 };
 
-const blackBtnOn: CSSProperties = {
-  padding: "8px 18px",
-  borderRadius: 10,
-  border: "1px solid #000",
-  background: "#000",
-  color: "#fff",
-  fontWeight: 700,
+const blackRow: CSSProperties = { display: "flex", flexDirection: "column", alignItems: "center", gap: 6 };
+const blackBotoes: CSSProperties = { display: "inline-flex", gap: 6 };
+const blackChip: CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 6,
+  background: "transparent",
+  color: "var(--text-dim, var(--text))",
+  border: "1px solid var(--border, #444)",
+  borderRadius: 6,
+  padding: "4px 10px",
+  fontSize: 12,
+  fontWeight: 600,
   cursor: "pointer",
 };
-const blackBtnOff: CSSProperties = {
-  ...blackBtnOn,
-  border: "1px solid var(--border-strong)",
-  background: "var(--surface, #fff)",
-  color: "var(--text-secondary)",
-};
+const blackChipOn: CSSProperties = { ...blackChip, background: "var(--text)", color: "var(--bg-card)", borderColor: "var(--text)" };
+const blackPonto: CSSProperties = { width: 7, height: 7, borderRadius: 999, background: "var(--text-muted)" };
+const blackPontoOn: CSSProperties = { ...blackPonto, background: "#2ecc71" };
 const totalHint: CSSProperties = {
   fontFamily: "var(--font-mono)",
   fontSize: 11,
