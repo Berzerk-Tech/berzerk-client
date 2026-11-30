@@ -36,6 +36,7 @@ import { gerarMistosPdf } from "../lib/mistosPdf";
 import { miniatura } from "../lib/imagens";
 import { printPdfBase64 } from "../lib/printer";
 import { getLabelPrinter } from "../services/printerConfig";
+import type { ExclusaoGlobal } from "../services/exclusoesGlobais";
 import { mensagemDeImpressao, temImpressora } from "../lib/mensagemImpressao";
 import {
   getQueueProducts,
@@ -94,6 +95,8 @@ type Props = {
   operadora: string;
   /** Termos da exclusão global do galpão (o claim une com `filters.excludeProducts`). */
   exclusoesGlobais?: string[];
+  /** Lista completa do galpão (tamanho e nível): só a folha de mistos usa, pra marcar o que está em falta. */
+  termosFalta?: ExclusaoGlobal[] | null;
   /** Avisa o runner que a lista do lote foi impressa (prende os pedidos).
    *  `listaId` é o id de `separacao_listas` criado (`null` = nexus antigo,
    *  sem o carimbo, ou nenhum pedido válido pra carimbar). */
@@ -120,6 +123,7 @@ export function PickingGeralModal({
   emConferencia,
   operadora,
   exclusoesGlobais,
+  termosFalta,
   onListaImpressa,
   onImprimindo,
   onLimparFiltros,
@@ -391,6 +395,7 @@ export function PickingGeralModal({
             pedidos: pedidosM.length,
             linhas: linhasMistos,
             consulta: escopo === "fila",
+            termosFalta,
           })
         : gerarPickingPdf({
             operadora,

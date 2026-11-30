@@ -141,9 +141,9 @@ describe("tela", () => {
   it("nexus antigo (sem aceitaNivel): sem selos, sem escolha de nível, POST sem nivel", async () => {
     getExclusoesGlobais.mockResolvedValue({ termos: [], atualizadoEm: null, aceitaTamanho: true });
     render(<PickingFiltersModal {...props} />);
-    await waitFor(() => expect(screen.getByText("Em todas as estações")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Marcar só nesta estação")).toBeTruthy());
     expect(screen.queryByTestId("nivel-novo")).toBeNull();
-    fireEvent.click(screen.getByText("Camiseta Zeus"));
+    fireEvent.click(screen.getByRole("button", { name: "Faltou Camiseta Zeus" }));
     fireEvent.click(screen.getByRole("button", { name: "Aplicar filtros" }));
     await waitFor(() => expect(adicionarExclusaoGlobal).toHaveBeenCalledWith("Camiseta Zeus", "M"));
     expect(screen.queryByTestId("selo-nivel")).toBeNull();
@@ -152,28 +152,24 @@ describe("tela", () => {
   it("separadora: marca como bancada, sem escolha de nível, com o texto de apoio", async () => {
     getExclusoesGlobais.mockResolvedValue(lista([]));
     render(<PickingFiltersModal {...props} />);
-    await waitFor(() => expect(screen.getByText("Em todas as estações")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Marcar só nesta estação")).toBeTruthy());
     expect(screen.queryByTestId("nivel-novo")).toBeNull();
-    expect(screen.getByText(/até a reposição atender ou alguém tirar/)).toBeTruthy();
-    fireEvent.click(screen.getByText("Camiseta Zeus"));
+    expect(screen.getByText(/Volta quando ele repõe ou alguém tira/)).toBeTruthy();
+    // Separadora não vê o botão de fábrica.
+    expect(screen.queryByRole("button", { name: "Acabou na fábrica Camiseta Zeus" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Faltou Camiseta Zeus" }));
     fireEvent.click(screen.getByRole("button", { name: "Aplicar filtros" }));
     await waitFor(() => expect(adicionarExclusaoGlobal).toHaveBeenCalledWith("Camiseta Zeus", "M", "bancada"));
   });
 
-  it("supervisão: padrão fábrica, lembra a escolha e envia o nível escolhido", async () => {
-    getExclusoesGlobais.mockResolvedValue(lista([], { podeMarcarFabrica: true }));
-    const { unmount } = render(<PickingFiltersModal {...props} />);
-    const grupo = await screen.findByTestId("nivel-novo");
-    expect(grupo.querySelector('[aria-pressed="true"]')?.textContent).toBe("Acabou na fábrica");
-    fireEvent.click(screen.getByText("Falta na bancada"));
-    unmount();
+  it("supervisão: cada linha tem Faltou (bancada) e Acabou na fábrica, e o nível vai no POST", async () => {
     getExclusoesGlobais.mockResolvedValue(lista([], { podeMarcarFabrica: true }));
     render(<PickingFiltersModal {...props} />);
-    const g2 = await screen.findByTestId("nivel-novo");
-    expect(g2.querySelector('[aria-pressed="true"]')?.textContent).toBe("Falta na bancada");
-    fireEvent.click(await screen.findByText("Camiseta Zeus"));
+    fireEvent.click(await screen.findByRole("button", { name: "Faltou Camiseta Zeus" }));
+    fireEvent.click(screen.getByRole("button", { name: "Acabou na fábrica Moletom Cargo" }));
     fireEvent.click(screen.getByRole("button", { name: "Aplicar filtros" }));
     await waitFor(() => expect(adicionarExclusaoGlobal).toHaveBeenCalledWith("Camiseta Zeus", "M", "bancada"));
+    expect(adicionarExclusaoGlobal).toHaveBeenCalledWith("Moletom Cargo", "M", "fabrica");
   });
 
   it("selos de nível e 'Repositor: não tem'; separadora não vê promover; fábrica fica travada", async () => {
@@ -189,9 +185,12 @@ describe("tela", () => {
     expect(screen.getByTestId("selo-sem-peca").textContent).toBe("Repositor: não tem");
     expect(screen.queryByTestId("mudar-nivel")).toBeNull();
     expect(screen.getAllByTestId("item-travado")).toHaveLength(1);
-    expect(screen.getByText(/1 fábrica/)).toBeTruthy();
+    // Três grupos com título e contagem; o termo de fábrica fica no primeiro.
+    expect(screen.getByText("Acabou na fábrica").parentElement?.textContent).toContain("1");
+    expect(screen.getByText("Faltou na bancada").parentElement?.textContent).toContain("1");
     // "Limpar do galpão" só tira o que pode: o termo fábrica continua.
-    fireEvent.click(screen.getByRole("button", { name: "Limpar do galpão" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mais opções" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Limpar do galpão" }));
     expect(screen.getAllByTestId("selo-nivel")).toHaveLength(1);
     expect(screen.getByTestId("selo-nivel").textContent).toBe("Fábrica");
     fireEvent.click(screen.getByRole("button", { name: "Aplicar filtros" }));
@@ -224,8 +223,7 @@ describe("tela", () => {
     getExclusoesGlobais.mockResolvedValue(lista([], { podeMarcarFabrica: true }));
     adicionarExclusaoGlobal.mockRejectedValue(new ApiError(403, "forbidden", { error: "exclusao_global_nao_permitida" }));
     render(<PickingFiltersModal {...props} />);
-    await screen.findByTestId("nivel-novo");
-    fireEvent.click(screen.getByText("Camiseta Zeus"));
+    fireEvent.click(await screen.findByRole("button", { name: "Acabou na fábrica Camiseta Zeus" }));
     fireEvent.click(screen.getByRole("button", { name: "Aplicar filtros" }));
     await waitFor(() => expect(screen.getByText(/Só a supervisão marca falta na fábrica/)).toBeTruthy());
     expect(adicionarExclusaoGlobal).toHaveBeenCalledWith("Camiseta Zeus", "M", "fabrica");
@@ -235,8 +233,8 @@ describe("tela", () => {
     getExclusoesGlobais.mockResolvedValue(lista([]));
     adicionarExclusaoGlobal.mockRejectedValue(new ApiError(403, "forbidden", { error: "exclusao_global_nao_permitida" }));
     render(<PickingFiltersModal {...props} />);
-    await waitFor(() => expect(screen.getByText("Em todas as estações")).toBeTruthy());
-    fireEvent.click(screen.getByText("Camiseta Zeus"));
+    await waitFor(() => expect(screen.getByText("Marcar só nesta estação")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Faltou Camiseta Zeus" }));
     fireEvent.click(screen.getByRole("button", { name: "Aplicar filtros" }));
     await waitFor(() => expect(screen.getByText(/Só quem tirou ou a supervisão devolve/)).toBeTruthy());
     expect(screen.queryByText(/marca falta na fábrica/)).toBeNull();
@@ -265,7 +263,7 @@ describe("tela", () => {
     render(<PickingFiltersModal {...props} />);
     const btn = await screen.findByTestId("mudar-nivel");
     // A estação marca um item novo (rascunho) antes de promover.
-    fireEvent.click(screen.getByText("Moletom Cargo"));
+    fireEvent.click(screen.getByRole("button", { name: "Acabou na fábrica Moletom Cargo" }));
     getExclusoesGlobais.mockResolvedValue(lista([], { podeMarcarFabrica: true }));
     mudarNivel.mockRejectedValue(new ApiError(404, "not found", { error: "exclusao_global_nao_encontrada" }));
     fireEvent.click(btn);
