@@ -19,6 +19,10 @@ import { ApiError } from "../lib/api";
 import { getSessaoSync } from "../lib/cognito";
 import { QUEUES, SEM_TAMANHO, queueFor, type Queue } from "../lib/filas";
 import { subscribeQueueChanged } from "../lib/realtime";
+import { contarComBlack } from "../lib/black";
+import { useBlackLigado } from "../lib/blackPreferencia";
+import { carregarBlack } from "../services/black";
+import { BlackLotesModal } from "./BlackLotesModal";
 import { hojeSP } from "./PickingFiltersModal";
 import {
   filtrosDaData,
@@ -94,6 +98,16 @@ export function Separacao({ onBack }: Props) {
   const confirmedRef = useRef(confirmed);
   confirmedRef.current = confirmed;
   const [counts, setCounts] = useState<QueueCounts | null>(null);
+  // Filtro BLACK (`lib/black.ts`): liga/desliga da estação. O quanto esconder
+  // por tamanho é recalculado no máximo a cada 2 min (6 contagens a mais);
+  // entre um e outro, só desconta da contagem normal — a contagem já pesou no
+  // banco com muitas mesas (01/11).
+  const [blackOn, setBlackOn] = useBlackLigado();
+  const blackOnRef = useRef(blackOn);
+  blackOnRef.current = blackOn;
+  const deltaBlackRef = useRef<{ em: number; canal: string; sizes: Record<string, number>; mixed: Record<string, number> } | null>(null);
+  const [verLotesBlack, setVerLotesBlack] = useState(false);
+  const [blackInfo, setBlackInfo] = useState<{ escondidos: number } | { erro: string } | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   /**
    * API fora do ar / rede / 5xx: sem isto a tela mostrava "0 pedidos" e a
@@ -138,7 +152,9 @@ export function Separacao({ onBack }: Props) {
     const load = () => {
       // Data da seleção (se houver, e só do dia em que foi escolhida): sem ela, a chamada é a de sempre.
       getQueueCounts(filtrosDaData(dataRef.current), canal)
-        .then((c) => {
+        .then(async (c) => {
+          if (!alive) return;
+          if (blackOnRef.current) c = await aplicarBlack(c);
           if (!alive) return;
           setCounts(c);
           setMlDesligada(false);
@@ -172,6 +188,37 @@ export function Separacao({ onBack }: Props) {
             setRedeError(`A API do Nexus respondeu HTTP ${err.status} ao carregar as filas.`);
           }
         });
+    };
+    // Contagem base → contagem com BLACK (delta por tamanho, recalculado a cada 2 min).
+    const aplicarBlack = async (c: QueueCounts): Promise<QueueCounts> => {
+      const d0 = deltaBlackRef.current;
+      if (!d0 || d0.canal !== canal || Date.now() - d0.em > 2 * 60_000) {
+        const e = await carregarBlack();
+        if (e.tipo !== "ok") {
+          setBlackInfo({ erro: e.tipo === "sem_permissao" ? "sem permissão pra ler o estoque da loja" : e.mensagem });
+          return c;
+        }
+        const filtrado = await contarComBlack(c, e.resumo, undefined, (ex) =>
+          getQueueCounts({ ...filtrosDaData(dataRef.current), excludeProducts: ex }, canal),
+        );
+        const menos = (a: Record<string, number>, b: Record<string, number>) =>
+          Object.fromEntries(Object.keys(a).map((k) => [k, Math.max(0, (a[k] ?? 0) - (b[k] ?? 0))]));
+        deltaBlackRef.current = {
+          em: Date.now(),
+          canal,
+          sizes: menos(c.sizes, filtrado.sizes),
+          mixed: menos(c.mixedBySize, filtrado.mixedBySize),
+        };
+      }
+      const d = deltaBlackRef.current!;
+      const tira = (a: Record<string, number>, delta: Record<string, number>) =>
+        Object.fromEntries(Object.entries(a).map(([k, v]) => [k, Math.max(0, v - (delta[k] ?? 0))]));
+      const sizes = tira(c.sizes, d.sizes);
+      const mixedBySize = tira(c.mixedBySize, d.mixed);
+      const soma = (x: Record<string, number>) => Object.values(x).reduce((s, n) => s + n, 0);
+      const mixed = soma(mixedBySize);
+      setBlackInfo({ escondidos: soma(c.sizes) + c.mixed - soma(sizes) - mixed });
+      return { ...c, sizes, mixed, mixedBySize };
     };
     recarregarRef.current = load;
     load();
@@ -661,6 +708,39 @@ export function Separacao({ onBack }: Props) {
           {counts !== null && (
             <span style={totalHint}>
               {totalFor("puro") + totalFor("mistos")} pedidos no total
+            </span>
+          )}
+        </div>
+
+        <div style={tabsRow}>
+          <button
+            onClick={() => {
+              const v = !blackOn;
+              deltaBlackRef.current = null;
+              setBlackInfo(null);
+              setBlackOn(v);
+              setCounts(null);
+              // Recarrega já com (ou sem) o BLACK.
+              setTimeout(() => recarregarRef.current(), 0);
+            }}
+            style={blackOn ? blackBtnOn : blackBtnOff}
+            role="switch"
+            aria-checked={blackOn}
+            title="BLACK: esconde os pedidos vendidos além do estoque real (peças subidas no site e ainda não recebidas)"
+          >
+            BLACK {blackOn ? "ligado" : "desligado"}
+          </button>
+          {blackOn && (
+            <button style={blackBtnOff} onClick={() => setVerLotesBlack(true)}>
+              Ver lotes
+            </button>
+          )}
+          {verLotesBlack && <BlackLotesModal onClose={() => setVerLotesBlack(false)} />}
+          {blackOn && blackInfo && (
+            <span style={totalHint}>
+              {"erro" in blackInfo
+                ? `BLACK sem dados: ${blackInfo.erro}`
+                : `${blackInfo.escondidos} pedidos escondidos pelo BLACK`}
             </span>
           )}
         </div>
@@ -1230,6 +1310,21 @@ const tabsRow: CSSProperties = {
   gap: 8,
 };
 
+const blackBtnOn: CSSProperties = {
+  padding: "8px 18px",
+  borderRadius: 10,
+  border: "1px solid #000",
+  background: "#000",
+  color: "#fff",
+  fontWeight: 700,
+  cursor: "pointer",
+};
+const blackBtnOff: CSSProperties = {
+  ...blackBtnOn,
+  border: "1px solid var(--border-strong)",
+  background: "var(--surface, #fff)",
+  color: "var(--text-secondary)",
+};
 const totalHint: CSSProperties = {
   fontFamily: "var(--font-mono)",
   fontSize: 11,

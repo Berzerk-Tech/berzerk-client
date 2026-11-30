@@ -71,6 +71,9 @@ import {
   type NivelExclusao,
 } from "../services/exclusoesGlobais";
 import { getLabelPrinter } from "../services/printerConfig";
+import { carregarBlack, type EstadoBlack } from "../services/black";
+import { itensDaFila } from "../lib/black";
+import { blackLigado, definirBlack } from "../lib/blackPreferencia";
 import {
   getQueueProducts,
   marcarListaImpressa,
@@ -205,6 +208,27 @@ export function PickingFiltersModal({ filters, queue, lote, abaInicial = "exclus
   const [include, setInclude] = useState<string[]>(filters.includeProducts ?? []);
   const [mistos, setMistos] = useState<string[]>(filters.mistosProdutos ?? []);
   const [abaSel, setAba] = useState<Aba>(abaInicial);
+  // Filtro BLACK (`lib/black.ts`): botão da aba Exclusão; o resumo é só pra tela.
+  // O liga/desliga é da estação (`lib/blackPreferencia.ts`): vale em todas as filas, gravado ao aplicar.
+  const [black, setBlack] = useState<boolean>(blackLigado);
+  const [blackEstado, setBlackEstado] = useState<EstadoBlack | null>(null);
+  useEffect(() => {
+    let vivo = true;
+    void carregarBlack().then((e) => {
+      if (vivo) setBlackEstado(e);
+    });
+    return () => {
+      vivo = false;
+    };
+  }, []);
+  const blackDaFila = useMemo(
+    () =>
+      blackEstado?.tipo === "ok" && queue
+        ? itensDaFila(blackEstado.resumo, queue.mode === "total" ? "total" : "normal", queue.sizes ?? [queue.size])
+        : [],
+    [blackEstado, queue],
+  );
+  const [blackAberto, setBlackAberto] = useState(false);
   // Exclusão do galpão (servidor). `globais === null` = nexus antigo / ainda carregando.
   const [globais, setGlobais] = useState<ExclusoesGlobais | null>(null);
   const [globalSel, setGlobalSel] = useState<SelGlobal[]>([]);
@@ -822,7 +846,10 @@ export function PickingFiltersModal({ filters, queue, lote, abaInicial = "exclus
   const aplicar = async () => {
     if (salvando || imprimindoMistos || mudandoNivel !== null) return;
     const prep = await prepararFiltros();
-    if (prep) onApply(prep.f, prep.extra);
+    if (prep) {
+      definirBlack(black);
+      onApply(prep.f, prep.extra);
+    }
   };
 
   return (
@@ -869,6 +896,56 @@ export function PickingFiltersModal({ filters, queue, lote, abaInicial = "exclus
           )}
         </p>
 
+        {aba === "exclusao" && (
+          <div style={blackBox} data-testid="filtro-black">
+            <div style={globalRow}>
+              <button
+                style={globalSw}
+                onClick={() => setBlack((v) => !v)}
+                role="switch"
+                aria-checked={black}
+                disabled={blackEstado?.tipo === "sem_permissao"}
+                title="BLACK: esconde o que foi vendido além do estoque real"
+              >
+                <span style={black ? swTrackOn : swTrackOff} aria-hidden="true">
+                  <span style={black ? swKnobOn : swKnobOff} />
+                </span>
+                <strong>BLACK</strong>
+              </button>
+              <small style={mistosSmall}>
+                {blackEstado === null
+                  ? "carregando…"
+                  : blackEstado.tipo === "sem_permissao"
+                    ? "sem permissão pra ler o estoque da loja"
+                    : blackEstado.tipo === "erro"
+                      ? `não carregou: ${blackEstado.mensagem}`
+                      : blackDaFila.length === 0
+                        ? "nada a esconder nesta fila"
+                        : `${blackDaFila.length} itens, ${blackDaFila
+                            .reduce((s, i) => s + i.remover, 0)
+                            .toLocaleString("pt-BR")} peças vendidas sem estoque real`}
+              </small>
+              {blackDaFila.length > 0 && (
+                <button style={limparBtn} onClick={() => setBlackAberto((v) => !v)}>
+                  {blackAberto ? "Ocultar lista" : "Ver lista"}
+                </button>
+              )}
+            </div>
+            {blackAberto && blackDaFila.length > 0 && (
+              <div style={blackLista}>
+                {blackDaFila.map((i) => (
+                  <div key={i.termo} style={blackLinha}>
+                    <span style={{ flex: 1 }}>{i.termo}</span>
+                    <span style={mistosSmall}>
+                      real {i.estoqueDia0 ?? "?"} · site {i.siteAgora} · a chegar {i.aindaNaoRecebido}
+                    </span>
+                    <strong style={{ minWidth: 64, textAlign: "right" }}>−{i.remover}</strong>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {aba === "exclusao" && comGlobal && globalSoLeitura && (
           <div style={globalRow}>
             <small style={mistosSmall} data-testid="global-so-leitura">
@@ -1715,6 +1792,16 @@ const imprimirMistosBtnOff: CSSProperties = { ...imprimirMistosBtn, opacity: 0.6
 // ---- Exclusão do galpão ----
 
 const globalRow: CSSProperties = { display: "flex", alignItems: "center", gap: 12 };
+const blackBox: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: 8,
+  padding: "8px 10px",
+  border: "1px solid var(--border-strong)",
+  borderRadius: 10,
+};
+const blackLista: CSSProperties = { maxHeight: 180, overflowY: "auto", display: "flex", flexDirection: "column", gap: 2 };
+const blackLinha: CSSProperties = { display: "flex", gap: 10, alignItems: "baseline", fontSize: 12 };
 
 const globalSw: CSSProperties = {
   display: "inline-flex",
