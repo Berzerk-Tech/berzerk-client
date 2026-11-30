@@ -44,6 +44,7 @@ import { ORDEM_TAMANHOS } from "../lib/tamanhos";
 import {
   acharGlobal,
   chaveGlobal,
+  chaveProdutoGlobal,
   contarFabrica,
   diffGlobal,
   fundirComServidor,
@@ -71,6 +72,7 @@ import {
   type NivelExclusao,
 } from "../services/exclusoesGlobais";
 import { getLabelPrinter } from "../services/printerConfig";
+import { mensagemDeImpressao, temImpressora } from "../lib/mensagemImpressao";
 import { carregarBlack, type EstadoBlack } from "../services/black";
 import { itensDaFila } from "../lib/black";
 import { blackLigado, definirBlack } from "../lib/blackPreferencia";
@@ -199,11 +201,13 @@ type Props = {
   onRecarregarPedidos?: () => Promise<Order[]>;
   /** Desfecho do "Imprimir e reservar" no canal de aviso da tela (vale mesmo com o modal fechado/desmontado). */
   onAviso?: (msg: string) => void;
+  /** Lista do galpão que a mesa já tem (WS/último GET): o modal abre com ela e o GET só refresca. */
+  exclusoesGlobaisIniciais?: ExclusoesGlobais | null;
   onClear: () => void;
   onClose: () => void;
 };
 
-export function PickingFiltersModal({ filters, queue, lote, abaInicial = "exclusao", onApply, onReservarMistos, jaTirados, onListaImpressa, onImprimindo, onRecarregarPedidos, onAviso, onClear, onClose: onCloseProp }: Props) {
+export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, queue, lote, abaInicial = "exclusao", onApply, onReservarMistos, jaTirados, onListaImpressa, onImprimindo, onRecarregarPedidos, onAviso, onClear, onClose: onCloseProp }: Props) {
   const [exclude, setExclude] = useState<string[]>(filters.excludeProducts ?? []);
   const [include, setInclude] = useState<string[]>(filters.includeProducts ?? []);
   const [mistos, setMistos] = useState<string[]>(filters.mistosProdutos ?? []);
@@ -230,9 +234,14 @@ export function PickingFiltersModal({ filters, queue, lote, abaInicial = "exclus
   );
   const [blackAberto, setBlackAberto] = useState(false);
   // Exclusão do galpão (servidor). `globais === null` = nexus antigo / ainda carregando.
-  const [globais, setGlobais] = useState<ExclusoesGlobais | null>(null);
-  const [globalSel, setGlobalSel] = useState<SelGlobal[]>([]);
-  const [globalBase, setGlobalBase] = useState<SelGlobal[]>([]);
+  const [globais, setGlobais] = useState<ExclusoesGlobais | null>(exclusoesGlobaisIniciais);
+  const [globalSel, setGlobalSel] = useState<SelGlobal[]>(() => (exclusoesGlobaisIniciais ? selDeTermos(exclusoesGlobaisIniciais.termos) : []));
+  const [globalBase, setGlobalBase] = useState<SelGlobal[]>(() => (exclusoesGlobaisIniciais ? selDeTermos(exclusoesGlobaisIniciais.termos) : []));
+  // Estado da lista do galpão: sem lista inicial começa `carregando` até o GET responder.
+  const [estadoGlobal, setEstadoGlobal] = useState<"carregando" | "ok" | "sem_rota" | "erro">(
+    exclusoesGlobaisIniciais ? "ok" : "carregando",
+  );
+  const [tentativaGlobal, setTentativaGlobal] = useState(0);
   // Seletor de tamanho aberto ao excluir no galpão (só com `aceitaTamanho`).
   const [escolha, setEscolha] = useState<SelGlobal | null>(null);
   const [modoGlobal, setModoGlobal] = useState<boolean>(() => {
@@ -287,20 +296,24 @@ export function PickingFiltersModal({ filters, queue, lote, abaInicial = "exclus
     let alive = true;
     getExclusoesGlobais()
       .then((g) => {
-        if (!alive || !g) return;
-        const termos = selDeTermos(g.termos);
-        setGlobais(g);
-        setGlobalSel(termos);
-        setGlobalBase(termos);
+        if (!alive) return;
+        if (!g) {
+          setEstadoGlobal("sem_rota");
+          return;
+        }
+        // Funde com o rascunho: o que ela marcou enquanto carregava não some.
+        trocarBaseRef.current(g);
+        setEstadoGlobal("ok");
         // O local fica intacto (o nexus une); o dedupe é só de exibição.
       })
       .catch(() => {
-        /* sem a global a aba segue só com a lista local */
+        // Sem a global a aba segue só com a lista local (e avisa).
+        if (alive) setEstadoGlobal((e) => (e === "ok" ? e : "erro"));
       });
     return () => {
       alive = false;
     };
-  }, []);
+  }, [tentativaGlobal]);
 
   // Produtos da fila (refaz quando a data escolhida muda — a lista deve
   // refletir exatamente o que a operadora está vendo).
@@ -381,6 +394,13 @@ export function PickingFiltersModal({ filters, queue, lote, abaInicial = "exclus
     setGlobalBase(selDeTermos(r.termos));
     setGlobalSel((prev) => fundirComServidor(prev, velha, r.termos));
   };
+  const trocarBaseRef = useRef(trocarBase);
+  trocarBaseRef.current = trocarBase;
+  const globalCarregando = estadoGlobal === "carregando";
+  const tentarGlobalDeNovo = () => {
+    setEstadoGlobal("carregando");
+    setTentativaGlobal((n) => n + 1);
+  };
   /** Promove/rebaixa um termo já salvo, na hora (um clique, sem esperar o "Aplicar"). */
   const trocarNivel = async (g: ExclusaoGlobal, nivel: NivelExclusao) => {
     if (mudandoNivel) return;
@@ -430,7 +450,9 @@ export function PickingFiltersModal({ filters, queue, lote, abaInicial = "exclus
     if (aba !== "exclusao") return selectedLower.has(k);
     if (exclude.some((t) => t.toLowerCase() === k)) return true;
     const tam = (p.tamanho ?? "").toUpperCase();
-    return globalSel.some((x) => x.produto.toLowerCase() === k && (x.tamanho === null || x.tamanho.toUpperCase() === tam));
+    // Produto sem o tamanho dos dois lados: o termo do galpão é "produto" + tamanho, a linha traz o tamanho no nome.
+    const kp = chaveProdutoGlobal(p.produto ?? p.nome, p.tamanho);
+    return globalSel.some((x) => chaveProdutoGlobal(x.produto) === kp && (x.tamanho === null || x.tamanho.toUpperCase() === tam));
   };
 
   const filtered = useMemo(() => {
@@ -457,9 +479,14 @@ export function PickingFiltersModal({ filters, queue, lote, abaInicial = "exclus
       setInclude((prev) => (tem(prev) ? sem(prev) : [...prev, nome]));
       return;
     }
+    // Lista do galpão ainda não chegou: marcar agora cairia só na lista local.
+    if (globalCarregando) return;
     const tam = (tamanho ?? "").toUpperCase();
+    // Linha da fila (tamanho informado): casa pelo produto sem o tamanho. Chip/termo digitado: pelo texto.
+    const kp = tamanho === undefined ? null : chaveProdutoGlobal(nome, tamanho);
     const doItem = (x: SelGlobal) =>
-      x.produto.toLowerCase() === k && (tamanho === undefined || x.tamanho === null || x.tamanho.toUpperCase() === tam);
+      (kp === null ? x.produto.toLowerCase() === k : chaveProdutoGlobal(x.produto) === kp) &&
+      (tamanho === undefined || x.tamanho === null || x.tamanho.toUpperCase() === tam);
     // Exclusão: desmarcar tira da lista em que o item estiver; marcação nova vai pra do switch.
     if (globalSel.some(doItem) || tem(exclude)) {
       // Desmarcar tira das duas (o item pode estar na global e na local); o que a estação não pode tirar do galpão fica.
@@ -471,7 +498,10 @@ export function PickingFiltersModal({ filters, queue, lote, abaInicial = "exclus
       // Antes o clique só abria a faixa e pedia um "Excluir" a mais: a linha
       // ficava sem ✓ e a operadora clicava de novo sem parar (Stefhany, 23/11).
       const nivel = nivelParaEnvio(globais, nivelNovo);
-      const novo: SelGlobal = { produto: nome, tamanho: aceitaTamanho ? tamanhoPadraoDaMesa() : null, ...(nivel ? { nivel } : null) };
+      // Tamanho da própria LINHA (nos mistos a linha é de outro tamanho que o da mesa); sem ele, o da mesa.
+      // O nome vai como está na fila, com o tamanho no fim: o Nexus casa "contém o termo" e assim
+      // "Symbol - G" não prende "Symbol Terra - G".
+      const novo: SelGlobal = { produto: nome, tamanho: aceitaTamanho ? tam || tamanhoPadraoDaMesa() : null, ...(nivel ? { nivel } : null) };
       if (!temSel(globalSel, novo.produto, novo.tamanho)) setGlobalSel([...globalSel, novo]);
       if (aceitaTamanho) setEscolha(novo);
     } else setExclude([...exclude, nome]);
@@ -513,8 +543,9 @@ export function PickingFiltersModal({ filters, queue, lote, abaInicial = "exclus
   const origemDe = (nome: string): { chave: "galpao" | "local"; title: string } | null => {
     if (aba !== "exclusao" || !comGlobal) return null;
     const k = nome.toLowerCase();
-    if (globalLower.has(k)) {
-      const g = globais?.termos.find((t) => (t.produto ?? t.termo).toLowerCase() === k);
+    const kp = chaveProdutoGlobal(nome);
+    const g = globais?.termos.find((t) => (t.produto ?? t.termo).toLowerCase() === k || chaveProdutoGlobal(t.produto ?? t.termo) === kp);
+    if (globalLower.has(k) || g || globalSel.some((x) => chaveProdutoGlobal(x.produto) === kp)) {
       const quando = g?.criadoEm ? fmtQuando(g.criadoEm) : null;
       return {
         chave: "galpao",
@@ -544,8 +575,9 @@ export function PickingFiltersModal({ filters, queue, lote, abaInicial = "exclus
   // ou digitados à mão) — chips removíveis, senão ficam invisíveis.
   const orfaos = useMemo(() => {
     const nomes = new Set((products ?? []).map((p) => p.nome.toLowerCase()));
-    return selected.filter((t) => !nomes.has(t.toLowerCase()));
-  }, [selected, products]);
+    const produtos = new Set((products ?? []).map((p) => chaveProdutoGlobal(p.produto ?? p.nome, p.tamanho)));
+    return selected.filter((t) => !nomes.has(t.toLowerCase()) && !(globalLower.has(t.toLowerCase()) && produtos.has(chaveProdutoGlobal(t))));
+  }, [selected, products, globalLower]);
 
   /** Pedidos afetados pela seleção da aba ativa (união dos orderIds). */
   const pedidosAfetados = useMemo(() => {
@@ -623,7 +655,7 @@ export function PickingFiltersModal({ filters, queue, lote, abaInicial = "exclus
       });
       setStatusMistos(
         out.ok
-          ? `Enviado${out.printer ? ` pra ${out.printer}` : " pra impressora padrão"}. Folha de CONSULTA — não reserva pedidos.`
+          ? `${mensagemDeImpressao(getLabelPrinter())}${temImpressora(getLabelPrinter()) ? "." : ""} Folha de CONSULTA — não reserva pedidos.`
           : `Falha ao imprimir: ${out.message ?? "motivo desconhecido"}`,
       );
     } catch (e) {
@@ -732,7 +764,9 @@ export function PickingFiltersModal({ filters, queue, lote, abaInicial = "exclus
         const out = await printPdfBase64(base64, { printer: getLabelPrinter(), jobName: `Mistos ${queue.size}` });
         finalizar(
           out.ok
-            ? `${quantos} Folha enviada${out.printer ? ` pra ${out.printer}` : " pra impressora padrão"}; eles ficam com você até o fim do dia.`
+            ? temImpressora(getLabelPrinter())
+              ? `${quantos} ${mensagemDeImpressao(getLabelPrinter(), "Folha enviada")}; eles ficam com você até o fim do dia.`
+              : `${quantos} ${mensagemDeImpressao(null)} Os pedidos ficam com você até o fim do dia.`
             : `${quantos} Falha ao imprimir: ${out.message ?? "motivo desconhecido"}. Os pedidos JÁ estão reservados com você — reimprima pelo Picking Geral (Meu lote).`,
         );
       } catch (e) {
@@ -946,6 +980,23 @@ export function PickingFiltersModal({ filters, queue, lote, abaInicial = "exclus
             )}
           </div>
         )}
+        {aba === "exclusao" && globalCarregando && (
+          <div style={globalRow}>
+            <small style={mistosSmall} data-testid="global-carregando">
+              Carregando a lista do galpão…
+            </small>
+          </div>
+        )}
+        {aba === "exclusao" && estadoGlobal === "erro" && (
+          <div style={globalRow}>
+            <small style={mistosSmall} data-testid="global-erro">
+              Não consegui carregar a lista do galpão. O que você marcar agora vale só nesta estação.
+            </small>
+            <button style={tamSelOff} onClick={tentarGlobalDeNovo}>
+              Tentar de novo
+            </button>
+          </div>
+        )}
         {aba === "exclusao" && comGlobal && globalSoLeitura && (
           <div style={globalRow}>
             <small style={mistosSmall} data-testid="global-so-leitura">
@@ -976,7 +1027,7 @@ export function PickingFiltersModal({ filters, queue, lote, abaInicial = "exclus
                 ? "o que você marcar vale pro galpão inteiro"
                 : podeFabrica && nivelNovo === "fabrica"
                   ? "vale pro galpão inteiro até a supervisão tirar"
-                  : "vale pro galpão inteiro até a reposição atender ou até o fim do dia"}
+                  : "vale pro galpão inteiro até a reposição atender ou alguém tirar"}
             </small>
           </div>
         )}

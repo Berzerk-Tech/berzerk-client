@@ -17,7 +17,8 @@ vi.mock("../src/services/orders", async () => {
 });
 const printPdfBase64 = vi.fn(async () => ({ ok: true, printer: "Zebra" }));
 vi.mock("../src/lib/printer", () => ({ printPdfBase64: (...a: unknown[]) => printPdfBase64(...(a as [])) }));
-vi.mock("../src/services/printerConfig", () => ({ getLabelPrinter: () => null }));
+let impressoraEscolhida: string | null = "Zebra";
+vi.mock("../src/services/printerConfig", () => ({ getLabelPrinter: () => impressoraEscolhida }));
 
 import { PickingFiltersModal } from "../src/components/PickingFiltersModal";
 
@@ -220,6 +221,18 @@ describe("PickingFiltersModal — Imprimir e reservar", () => {
     fireEvent.click(screen.getByRole("button", { name: /Imprimir e reservar/ }));
     await waitFor(() => expect(screen.getByText(/JÁ estão reservados com você/)).toBeTruthy());
     expect(document.body.textContent).toContain("Picking Geral");
+  });
+
+  it("sem impressora escolhida a mensagem vira aviso", async () => {
+    impressoraEscolhida = null;
+    try {
+      const onReservarMistos = vi.fn(async (f: unknown) => ({ ok: true as const, novos: NOVOS, foraDaFolha: [], filtros: f as never }));
+      await abrirComSurpresa({ onReservarMistos });
+      fireEvent.click(screen.getByRole("button", { name: /Imprimir e reservar/ }));
+      await waitFor(() => expect(document.body.textContent).toContain("Esta estação não tem impressora escolhida"));
+    } finally {
+      impressoraEscolhida = "Zebra";
+    }
   });
 
   it("pedidos que já estavam na mão dela: carimbam, mas saem da folha e o status conta quantos", async () => {
