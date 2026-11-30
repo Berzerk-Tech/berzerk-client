@@ -10,6 +10,7 @@ import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import { ApiError } from "../lib/api";
 import { montarReimpressao } from "../lib/listaReimpressao";
 import { gerarMistosPdf } from "../lib/mistosPdf";
+import { getExclusoesGlobais } from "../services/exclusoesGlobais";
 import { gerarPickingPdf } from "../lib/pickingPdf";
 import { printPdfBase64 } from "../lib/printer";
 import { getLabelPrinter } from "../services/printerConfig";
@@ -151,7 +152,9 @@ export function ListasImpressasModal({
       const data = await getListaDetalhe(id);
       setDetalhes((atual) => ({ ...atual, [id]: { status: "ok", data } }));
       const r = montarReimpressao(data, (data.operadorNome ?? "").trim().split(/\s+/)[0] ?? "");
-      const base64 = r.tipo === "mistos" ? gerarMistosPdf(r.doc) : gerarPickingPdf(r.doc);
+      // Lista do galpão de agora: a folha reimpressa marca o tamanho que está em falta hoje.
+      const termosFalta = r.tipo === "mistos" ? ((await getExclusoesGlobais().catch(() => null))?.termos ?? null) : null;
+      const base64 = r.tipo === "mistos" ? gerarMistosPdf({ ...r.doc, termosFalta }) : gerarPickingPdf(r.doc);
       const out = await printPdfBase64(base64, { printer: getLabelPrinter(), jobName: `Reimpressão lista ${fmtDataHora(data.criadoEm)}` });
       dizer(
         out.ok

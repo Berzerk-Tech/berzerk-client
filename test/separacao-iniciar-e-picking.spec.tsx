@@ -205,6 +205,7 @@ describe("iniciar só na primeira leitura", () => {
     await montar();
     fireEvent.click(screen.getByRole("button", { name: /Filtros/ }));
     await drenar();
+    fireEvent.click(screen.getByRole("button", { name: /Não achou\? Tirar tudo que contém/ }));
     fireEvent.change(screen.getByPlaceholderText(/Adicionar termo manual/i), {
       target: { value: "Calça" },
     });
@@ -254,6 +255,7 @@ describe("Meu lote com pedido em conferência fora do filtro", () => {
     // Agora o filtro exclui calça.
     fireEvent.click(screen.getByRole("button", { name: /Filtros/ }));
     await drenar();
+    fireEvent.click(screen.getByRole("button", { name: /Não achou\? Tirar tudo que contém/ }));
     fireEvent.change(screen.getByPlaceholderText(/Adicionar termo manual/i), {
       target: { value: "Calça" },
     });

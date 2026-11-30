@@ -49,6 +49,8 @@ export type ExclusoesGlobais = {
   aceitaNivel?: boolean;
   /** O usuário é supervisor e pode marcar "acabou na fábrica". */
   podeMarcarFabrica?: boolean;
+  /** `true` = o nexus aceita `POST /separacao/lote/devolver-em-falta` (detector de suporte). Ausente = sem o botão. */
+  devolverEmFalta?: boolean;
 };
 
 /** Texto do 403 `exclusao_global_nao_permitida` ao marcar/mudar pra "fábrica" sem ser supervisor. */
@@ -102,6 +104,7 @@ function normalizar(raw: unknown): ExclusoesGlobais {
     ...(typeof b.aceitaTamanho === "boolean" ? { aceitaTamanho: b.aceitaTamanho } : null),
     ...(typeof b.aceitaNivel === "boolean" ? { aceitaNivel: b.aceitaNivel } : null),
     ...(typeof b.podeMarcarFabrica === "boolean" ? { podeMarcarFabrica: b.podeMarcarFabrica } : null),
+    ...(typeof b.devolverEmFalta === "boolean" ? { devolverEmFalta: b.devolverEmFalta } : null),
   };
 }
 

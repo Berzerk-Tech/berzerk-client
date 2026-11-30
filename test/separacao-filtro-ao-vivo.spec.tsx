@@ -93,7 +93,7 @@ describe("filtro de exclusão ao vivo", () => {
     expect(screen.getAllByText("#700001").length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("button", { name: /^Filtros/ }));
     await tick();
-    fireEvent.click(screen.getAllByText("Calça Cargo - XG").find((e) => e.closest("button"))!);
+    fireEvent.click(screen.getByRole("button", { name: "Faltou Calça Cargo - XG" }));
     fireEvent.click(screen.getByRole("button", { name: /^Aplicar/ }));
     await tick();
     expect(screen.queryAllByText("#700001").length).toBe(0);
@@ -109,7 +109,7 @@ describe("filtro de exclusão ao vivo", () => {
     await tick();
     fireEvent.click(screen.getByRole("button", { name: /^Filtros/ }));
     await tick();
-    fireEvent.click(screen.getAllByText("Calça Cargo - XG").find((e) => e.closest("button"))!);
+    fireEvent.click(screen.getByRole("button", { name: "Faltou Calça Cargo - XG" }));
     fireEvent.click(screen.getByRole("button", { name: /^Aplicar/ }));
     await tick();
     // Qualquer reposição posterior (WS, troca de filtro) continua sem trazê-lo.

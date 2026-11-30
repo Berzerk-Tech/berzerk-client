@@ -21,7 +21,7 @@
 // tamanhos); ficam na fila só os mistos cujas peças de outro tamanho são
 // todas desses produtos. A regra e os cálculos vivem em `lib/mistos.ts`.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ApiError } from "../lib/api";
 import { miniatura } from "../lib/imagens";
 import { agregarLote, mesclarProdutos } from "../lib/agregarLote";
@@ -32,6 +32,7 @@ import {
   pedidosMistosNosFiltros,
   pickingMistos,
   rankingMistos,
+  TAMANHOS_MISTOS,
   tamanhosDaLinha,
   textoReservadosPorOutras,
   totalFora,
@@ -45,7 +46,6 @@ import {
   acharGlobal,
   chaveGlobal,
   chaveProdutoGlobal,
-  contarFabrica,
   diffGlobal,
   fundirComServidor,
   nivelParaEnvio,
@@ -87,6 +87,10 @@ import {
   type SeparationMode,
 } from "../services/orders";
 import { SeloVariante } from "./SeloVariante";
+import { MenuPopover } from "./MenuPopover";
+import { nomeDaOperadora } from "./OperatorChip";
+import { getSessaoSync } from "../lib/cognito";
+import { tamanhoEmFalta } from "../lib/faltaNoGalpao";
 
 // v1 era uma chave ÚNICA e GLOBAL — o filtro escolhido na fila "Único M"
 // continuava ativo ao entrar em "Misto XG", recortando o lote sem a
@@ -99,8 +103,6 @@ import { SeloVariante } from "./SeloVariante";
 const STORAGE_KEY = "berzerk_picking_filters_v2";
 /** Preferência do switch "Em todas as estações" ("1"/"0"). */
 const GLOBAL_KEY = "berzerk_exclusao_global_v1";
-// Nível escolhido pela supervisão ao marcar no galpão ("fabrica" | "bancada").
-const NIVEL_KEY = "berzerk_exclusao_nivel_v1";
 
 function fmtQuando(iso: string): string | null {
   const d = new Date(iso);
@@ -203,11 +205,13 @@ type Props = {
   onAviso?: (msg: string) => void;
   /** Lista do galpão que a mesa já tem (WS/último GET): o modal abre com ela e o GET só refresca. */
   exclusoesGlobaisIniciais?: ExclusoesGlobais | null;
+  /** Avisa a mesa que esta estação está gravando na lista do galpão (o aviso "outra estação marcou" fica quieto). */
+  onSalvandoExclusao?: (salvando: boolean) => void;
   onClear: () => void;
   onClose: () => void;
 };
 
-export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, queue, lote, abaInicial = "exclusao", onApply, onReservarMistos, jaTirados, onListaImpressa, onImprimindo, onRecarregarPedidos, onAviso, onClear, onClose: onCloseProp }: Props) {
+export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, onSalvandoExclusao, filters, queue, lote, abaInicial = "exclusao", onApply, onReservarMistos, jaTirados, onListaImpressa, onImprimindo, onRecarregarPedidos, onAviso, onClear, onClose: onCloseProp }: Props) {
   const [exclude, setExclude] = useState<string[]>(filters.excludeProducts ?? []);
   const [include, setInclude] = useState<string[]>(filters.includeProducts ?? []);
   const [mistos, setMistos] = useState<string[]>(filters.mistosProdutos ?? []);
@@ -251,13 +255,10 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, 
       return true;
     }
   });
-  const [nivelNovo, setNivelNovo] = useState<NivelExclusao>(() => {
-    try {
-      return localStorage.getItem(NIVEL_KEY) === "bancada" ? "bancada" : "fabrica";
-    } catch {
-      return "fabrica";
-    }
-  });
+  // Recorte da lista "Em falta agora" e o campo do termo digitado à mão (link abaixo da busca).
+  const [recorte, setRecorte] = useState<"tamanho" | "meus" | "todos">("tamanho");
+  const [manualAberto, setManualAberto] = useState(false);
+  const blackInicial = useRef(black).current;
   const [mudandoNivel, setMudandoNivel] = useState<string | null>(null);
   const [salvando, setSalvando] = useState(false);
   const [erroSalvar, setErroSalvar] = useState<string | null>(null);
@@ -375,15 +376,6 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, 
   // Níveis (Nexus novo): bancada x fábrica. Sem `aceitaNivel` nada disso aparece.
   const aceitaNivel = globais?.aceitaNivel === true;
   const podeFabrica = aceitaNivel && globais?.podeMarcarFabrica === true;
-  const nFabrica = contarFabrica(globalSel, globais);
-  const escolherNivelNovo = (n: NivelExclusao) => {
-    setNivelNovo(n);
-    try {
-      localStorage.setItem(NIVEL_KEY, n);
-    } catch {
-      /* preferência só da sessão */
-    }
-  };
   /** Base nova do servidor com o modal aberto: rascunho preservado (`fundirComServidor`), nada ressuscita. */
   const globalBaseRef = useRef<SelGlobal[]>([]);
   globalBaseRef.current = globalBase;
@@ -471,7 +463,7 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, 
   };
 
   /** `tamanho` undefined = qualquer tamanho do produto (chip de órfão). */
-  const toggle = (nome: string, tamanho?: string | null) => {
+  const toggle = (nome: string, tamanho?: string | null, nivelEscolhido: NivelExclusao = "bancada") => {
     const k = nome.toLowerCase();
     const sem = (l: string[]) => l.filter((t) => t.toLowerCase() !== k);
     const tem = (l: string[]) => l.some((t) => t.toLowerCase() === k);
@@ -497,7 +489,7 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, 
       // O clique JÁ marca (no tamanho da mesa); a faixa de tamanhos é só ajuste.
       // Antes o clique só abria a faixa e pedia um "Excluir" a mais: a linha
       // ficava sem ✓ e a operadora clicava de novo sem parar (Stefhany, 23/11).
-      const nivel = nivelParaEnvio(globais, nivelNovo);
+      const nivel = nivelParaEnvio(globais, nivelEscolhido);
       // Tamanho da própria LINHA (nos mistos a linha é de outro tamanho que o da mesa); sem ele, o da mesa.
       // O nome vai como está na fila, com o tamanho no fim: o Nexus casa "contém o termo" e assim
       // "Symbol - G" não prende "Symbol Terra - G".
@@ -519,12 +511,6 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, 
     const resto = semEscolha(escolha);
     setGlobalSel(temSel(resto, novo.produto, novo.tamanho) ? resto : [...resto, novo]);
     setEscolha(novo);
-  };
-
-  const desfazerEscolha = () => {
-    if (!escolha) return;
-    setGlobalSel(semEscolha(escolha));
-    setEscolha(null);
   };
 
   const nExcluidos = globalNomes.length + exclude.filter((t) => !globalLower.has(t.toLowerCase())).length;
@@ -566,10 +552,137 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, 
     );
   };
 
+  /** Item da coluna "Em falta agora": produto, tamanho, quem/quando, selos e o "Voltou". */
+  const renderItemGalpao = ({ x, g, nivel }: { x: SelGlobal; g: ExclusaoGlobal | undefined; nivel: NivelExclusao }) => {
+    const travado = !podeTirar(x);
+    const quando = g?.criadoEm ? fmtQuando(g.criadoEm) : null;
+    const chave = chaveGlobal(x.produto, x.tamanho);
+    const emEscolha = !!escolha && chaveGlobal(escolha.produto, escolha.tamanho) === chave;
+    return (
+      <div key={chave} style={galpaoItemCol}>
+        <div style={galpaoItem}>
+          <span style={{ flex: 1, minWidth: 120 }}>
+            <SeloVariante nome={x.produto} tamanho="pequeno" style={{ marginRight: 6, verticalAlign: "middle" }} />
+            {x.produto}
+          </span>
+          {aceitaTamanho && <span style={tamChip}>{x.tamanho ?? "Todos"}</span>}
+          {aceitaNivel && (
+            <span style={nivel === "fabrica" ? nivelFabricaChip : nivelBancadaChip} data-testid="selo-nivel">
+              {nivel === "fabrica" ? "Fábrica" : "Bancada"}
+            </span>
+          )}
+          {aceitaNivel && g?.semPecaEm && (
+            <span style={nivelBancadaChip} title={g.semPecaPorNome ? `Repositor: ${g.semPecaPorNome}` : undefined} data-testid="selo-sem-peca">
+              Repositor: não tem
+            </span>
+          )}
+          <small style={mistosSmall}>
+            {g ? `${g.criadoPor ?? "galpão"}${quando ? ` · ${quando}` : ""}` : "novo, ainda não salvo"}
+            {g?.pedidosPresos ? ` · prende ${g.pedidosPresos.total} pedido${g.pedidosPresos.total === 1 ? "" : "s"}` : ""}
+          </small>
+          {aceitaNivel && g?.podeMudarNivel && (
+            <button
+              style={limparBtn}
+              disabled={mudandoNivel !== null}
+              onClick={() => void trocarNivel(g, g.nivel === "fabrica" ? "bancada" : "fabrica")}
+              data-testid="mudar-nivel"
+            >
+              {g.nivel === "fabrica" ? "Voltar pra bancada" : "Acabou na fábrica"}
+            </button>
+          )}
+          {travado ? (
+            <small style={mistosSmall} title={MSG_SO_QUEM_TIROU_DEVOLVE} data-testid="item-travado">
+              🔒 {MSG_SO_QUEM_TIROU_DEVOLVE}
+            </small>
+          ) : (
+            <button
+              style={voltouBtn}
+              onClick={() => {
+                setGlobalSel(globalSel.filter((y) => chaveGlobal(y.produto, y.tamanho) !== chave));
+                if (emEscolha) setEscolha(null);
+              }}
+              aria-label={`Tirar ${x.produto} ${x.tamanho ?? "todos os tamanhos"} do galpão`}
+            >
+              Voltou
+            </button>
+          )}
+        </div>
+        {emEscolha && escolha && (
+          <div style={escolhaBox} data-testid="escolha-tamanho">
+            <small style={mistosSmall}>Tamanho:</small>
+            {[null, ...ORDEM_TAMANHOS].map((t) => (
+              <button
+                key={t ?? "todos"}
+                style={escolha.tamanho === t ? tamSelOn : tamSelOff}
+                onClick={() => trocarTamanhoDaEscolha(t)}
+                aria-pressed={escolha.tamanho === t}
+              >
+                {t ?? TODOS_TAMANHOS}
+              </button>
+            ))}
+            <small style={mistosSmall}>Vale depois de “Aplicar filtros”.</small>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const globalMudou = useMemo(() => {
     const d = diffGlobal(globalBase, globalSel);
     return d.entraram.length > 0 || d.sairam.length > 0;
   }, [globalSel, globalBase]);
+
+  // ---- Aba Exclusão em duas colunas ----
+  const meuNome = useMemo(() => {
+    try {
+      const email = getSessaoSync()?.email ?? null;
+      return email ? nomeDaOperadora(email).toLowerCase() : null;
+    } catch {
+      return null;
+    }
+  }, []);
+  const tamanhosDaFila = useMemo(
+    () => new Set((queue?.sizes?.length ? queue.sizes : queue ? [queue.size] : []).map((t) => t.toUpperCase())),
+    [queue],
+  );
+  type ItemGalpao = { x: SelGlobal; g: ExclusaoGlobal | undefined; nivel: NivelExclusao };
+  const itensGalpao = useMemo<ItemGalpao[]>(
+    () =>
+      globalSel.map((x) => {
+        const g = globais ? acharGlobal(globais.termos, x.produto, x.tamanho) : undefined;
+        return { x, g, nivel: (g?.nivel ?? x.nivel) === "fabrica" ? "fabrica" : "bancada" };
+      }),
+    [globalSel, globais],
+  );
+  const noRecorte = (i: ItemGalpao): boolean => {
+    // O que ela acabou de marcar (ainda não salvo) aparece em qualquer recorte.
+    if (!i.g) return true;
+    if (recorte === "todos") return true;
+    if (recorte === "meus") return !!meuNome && (i.g.criadoPor ?? "").trim().toLowerCase().startsWith(meuNome);
+    return i.x.tamanho === null || tamanhosDaFila.size === 0 || tamanhosDaFila.has(i.x.tamanho.toUpperCase());
+  };
+  const itensVisiveis = itensGalpao.filter(noRecorte);
+  const gruposGalpao = {
+    fabrica: itensVisiveis.filter((i) => aceitaNivel && i.nivel === "fabrica"),
+    bancada: itensVisiveis.filter((i) => !aceitaNivel || i.nivel === "bancada"),
+  };
+  const soAqui = exclude;
+  /** Frase do rodapé: o que muda ao aplicar. */
+  const resumoDoQueMuda = useMemo(() => {
+    const d = diffGlobal(globalBase, globalSel);
+    const locais = filters.excludeProducts ?? [];
+    const k = (t: string) => t.trim().toLowerCase();
+    const localEntrou = exclude.filter((t) => !locais.some((l) => k(l) === k(t))).length;
+    const localSaiu = locais.filter((l) => !exclude.some((t) => k(t) === k(l))).length;
+    const entram = d.entraram.length + localEntrou;
+    const voltam = d.sairam.length + localSaiu;
+    const partes: string[] = [];
+    if (entram > 0) partes.push(`${entram} ${entram === 1 ? "entra" : "entram"} em falta`);
+    if (voltam > 0) partes.push(`${voltam} ${voltam === 1 ? "volta" : "voltam"} pra fila`);
+    if (black !== blackInicial) partes.push(black ? "o BLACK liga" : "o BLACK desliga");
+    if (partes.length === 0) return "Nada mudou.";
+    return `Ainda não salvo: ${partes.join(", ")}.`;
+  }, [globalBase, globalSel, exclude, filters.excludeProducts, black, blackInicial]);
 
   // Termos marcados que NÃO estão na lista atual (persistidos de outra fila,
   // ou digitados à mão) — chips removíveis, senão ficam invisíveis.
@@ -627,6 +740,27 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, 
     const noRanking = new Set(ranking.map((x) => chaveMisto(x.produto)));
     return mistos.filter((t) => !noRanking.has(chaveMisto(t)));
   }, [ranking, mistos]);
+  // Peça em falta no galpão: os tamanhos que cada produto precisa nos mistos e quais deles acabaram.
+  const termosFalta = globais?.termos ?? null;
+  const faltaPorProduto = useMemo(() => {
+    const out = new Map<string, { faltam: string[]; necessarios: number }>();
+    if (!termosFalta || termosFalta.length === 0) return out;
+    const tamanhos = new Map<string, { produto: string; tams: Set<string> }>();
+    for (const p of pedidosM) {
+      for (const i of p.fora) {
+        if (!TAMANHOS_MISTOS.includes(i.tamanho)) continue;
+        const k = chaveMisto(i.produto);
+        const x = tamanhos.get(k) ?? { produto: i.produto, tams: new Set<string>() };
+        x.tams.add(i.tamanho);
+        tamanhos.set(k, x);
+      }
+    }
+    for (const [k, { produto, tams }] of tamanhos) {
+      const faltam = [...tams].filter((t) => tamanhoEmFalta(produto, t, termosFalta));
+      if (faltam.length > 0) out.set(k, { faltam, necessarios: tams.size });
+    }
+    return out;
+  }, [pedidosM, termosFalta]);
   const emMistos = aba === "mistos" && temMistos;
   const meusReservadosSet = useMemo(() => new Set((meusReservados ?? []).map(chaveMisto)), [meusReservados]);
 
@@ -648,7 +782,7 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, 
     setImprimindoMistos(true);
     setStatusMistos("Enviando pra impressora…");
     try {
-      const base64 = gerarMistosPdf({ fila: queue.size, pedidos: fechados.length, linhas: pick, consulta: true });
+      const base64 = gerarMistosPdf({ fila: queue.size, pedidos: fechados.length, linhas: pick, consulta: true, termosFalta });
       const out = await printPdfBase64(base64, {
         printer: getLabelPrinter(),
         jobName: `Mistos ${queue.size} (consulta)`,
@@ -760,7 +894,7 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, 
       setStatusMistos("Enviando pra impressora…");
       const folha = folhaDosReservados(paraFolha, queue.size);
       try {
-        const base64 = gerarMistosPdf({ fila: queue.size, pedidos: folha.pedidos, linhas: folha.linhas });
+        const base64 = gerarMistosPdf({ fila: queue.size, pedidos: folha.pedidos, linhas: folha.linhas, termosFalta });
         const out = await printPdfBase64(base64, { printer: getLabelPrinter(), jobName: `Mistos ${queue.size}` });
         finalizar(
           out.ok
@@ -802,6 +936,7 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, 
     if (comGlobal && globalMudou) {
       setSalvando(true);
       setErroSalvar(null);
+      onSalvandoExclusao?.(true);
       // Diff contra o que a tela carregou: só o que ESTA estação mudou vai pro
       // servidor, termo a termo — nunca "substitui a lista" (apagaria o que
       // outra estação pôs enquanto o modal estava aberto).
@@ -848,6 +983,7 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, 
             : `Não consegui salvar a exclusão do galpão: ${e instanceof Error ? e.message : String(e)}`,
         );
         setSalvando(false);
+        onSalvandoExclusao?.(false);
         return null;
       }
       if (salvas) {
@@ -855,6 +991,7 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, 
         trocarBase(salvas);
       }
       setSalvando(false);
+      onSalvandoExclusao?.(false);
     }
     const f: QueueFilters = {
       // A data é do seletor da sidebar — passa intacta.
@@ -920,8 +1057,8 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, 
             </>
           ) : aba === "exclusao" ? (
             <>
-              Marque os itens que você <strong>não tem</strong> — pedidos que os contêm{" "}
-              <strong>somem</strong> da fila e do claim.
+              Marque o que <strong>acabou</strong>: os pedidos com essa peça <strong>saem</strong> da fila e
+              as outras mesas recebem o aviso.
             </>
           ) : (
             <>
@@ -929,185 +1066,6 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, 
             </>
           )}
         </p>
-
-        {aba === "exclusao" && (
-          <div style={blackBox} data-testid="filtro-black">
-            <div style={globalRow}>
-              <button
-                style={globalSw}
-                onClick={() => setBlack((v) => !v)}
-                role="switch"
-                aria-checked={black}
-                disabled={blackEstado?.tipo === "sem_permissao"}
-                title="BLACK: esconde o que foi vendido além do estoque real"
-              >
-                <span style={black ? swTrackOn : swTrackOff} aria-hidden="true">
-                  <span style={black ? swKnobOn : swKnobOff} />
-                </span>
-                <strong>BLACK</strong>
-              </button>
-              <small style={mistosSmall}>
-                {blackEstado === null
-                  ? "carregando…"
-                  : blackEstado.tipo === "sem_permissao"
-                    ? "sem permissão pra ler o estoque da loja"
-                    : blackEstado.tipo === "erro"
-                      ? `não carregou: ${blackEstado.mensagem}`
-                      : blackDaFila.length === 0
-                        ? "nada a esconder nesta fila"
-                        : `${blackDaFila.length} itens, ${blackDaFila
-                            .reduce((s, i) => s + i.remover, 0)
-                            .toLocaleString("pt-BR")} peças vendidas sem estoque real`}
-              </small>
-              {blackDaFila.length > 0 && (
-                <button style={limparBtn} onClick={() => setBlackAberto((v) => !v)}>
-                  {blackAberto ? "Ocultar lista" : "Ver lista"}
-                </button>
-              )}
-            </div>
-            {blackAberto && blackDaFila.length > 0 && (
-              <div style={blackLista}>
-                {blackDaFila.map((i) => (
-                  <div key={i.termo} style={blackLinha}>
-                    <span style={{ flex: 1 }}>{i.termo}</span>
-                    <span style={mistosSmall}>
-                      real {i.estoqueDia0 ?? "?"} · site {i.siteAgora} · a chegar {i.aindaNaoRecebido}
-                    </span>
-                    <strong style={{ minWidth: 64, textAlign: "right" }}>−{i.remover}</strong>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-        {aba === "exclusao" && globalCarregando && (
-          <div style={globalRow}>
-            <small style={mistosSmall} data-testid="global-carregando">
-              Carregando a lista do galpão…
-            </small>
-          </div>
-        )}
-        {aba === "exclusao" && estadoGlobal === "erro" && (
-          <div style={globalRow}>
-            <small style={mistosSmall} data-testid="global-erro">
-              Não consegui carregar a lista do galpão. O que você marcar agora vale só nesta estação.
-            </small>
-            <button style={tamSelOff} onClick={tentarGlobalDeNovo}>
-              Tentar de novo
-            </button>
-          </div>
-        )}
-        {aba === "exclusao" && comGlobal && globalSoLeitura && (
-          <div style={globalRow}>
-            <small style={mistosSmall} data-testid="global-so-leitura">
-              {MSG_SO_SUPERVISAO_EXCLUSAO}
-            </small>
-          </div>
-        )}
-        {aba === "exclusao" && comGlobal && !globalSoLeitura && (
-          <div style={globalRow}>
-            <button style={globalSw} onClick={mudarModoGlobal} role="switch" aria-checked={modoGlobal} title="Em todas as estações">
-              <span style={modoGlobal ? swTrackOn : swTrackOff} aria-hidden="true">
-                <span style={modoGlobal ? swKnobOn : swKnobOff} />
-              </span>
-              Em todas as estações
-            </button>
-            {aceitaNivel && podeFabrica ? (
-              <span style={{ display: "inline-flex", gap: 4 }} role="group" aria-label="Nível da falta" data-testid="nivel-novo">
-                <button style={nivelNovo === "bancada" ? tamSelOn : tamSelOff} onClick={() => escolherNivelNovo("bancada")} aria-pressed={nivelNovo === "bancada"}>
-                  Falta na bancada
-                </button>
-                <button style={nivelNovo === "fabrica" ? tamSelOn : tamSelOff} onClick={() => escolherNivelNovo("fabrica")} aria-pressed={nivelNovo === "fabrica"}>
-                  Acabou na fábrica
-                </button>
-              </span>
-            ) : null}
-            <small style={mistosSmall}>
-              {!aceitaNivel
-                ? "o que você marcar vale pro galpão inteiro"
-                : podeFabrica && nivelNovo === "fabrica"
-                  ? "vale pro galpão inteiro até a supervisão tirar"
-                  : "vale pro galpão inteiro até a reposição atender ou alguém tirar"}
-            </small>
-          </div>
-        )}
-
-        {aba === "exclusao" && escolha && (
-          <div style={escolhaBox} data-testid="escolha-tamanho">
-            <span>
-              <strong>✓ {escolha.produto}</strong> marcada como em falta no galpão. Tamanho:
-            </span>
-            {[null, ...ORDEM_TAMANHOS].map((t) => (
-              <button
-                key={t ?? "todos"}
-                style={escolha.tamanho === t ? tamSelOn : tamSelOff}
-                onClick={() => trocarTamanhoDaEscolha(t)}
-                aria-pressed={escolha.tamanho === t}
-              >
-                {t ?? TODOS_TAMANHOS}
-              </button>
-            ))}
-            <button style={limparBtn} onClick={desfazerEscolha}>
-              Desfazer
-            </button>
-            <small style={mistosSmall}>Vale depois de “Aplicar filtros”.</small>
-          </div>
-        )}
-        {aba === "exclusao" && comGlobal && (aceitaTamanho || aceitaNivel) && globalSel.length > 0 && (
-          <div style={galpaoLista} data-testid="lista-galpao">
-            {globalSel.map((x) => {
-              const g = globais ? acharGlobal(globais.termos, x.produto, x.tamanho) : undefined;
-              const travado = !podeTirar(x);
-              const quando = g?.criadoEm ? fmtQuando(g.criadoEm) : null;
-              return (
-                <div key={chaveGlobal(x.produto, x.tamanho)} style={galpaoItem}>
-                  <span style={{ flex: 1 }}><SeloVariante nome={x.produto} tamanho="pequeno" style={{ marginRight: 6, verticalAlign: "middle" }} />{x.produto}</span>
-                  {aceitaTamanho && <span style={tamChip}>{x.tamanho ?? "Todos"}</span>}
-                  {aceitaNivel && (
-                    <span style={(g?.nivel ?? x.nivel) === "fabrica" ? nivelFabricaChip : nivelBancadaChip} data-testid="selo-nivel">
-                      {(g?.nivel ?? x.nivel) === "fabrica" ? "Fábrica" : "Bancada"}
-                    </span>
-                  )}
-                  {aceitaNivel && g?.semPecaEm && (
-                    <span style={nivelBancadaChip} title={g.semPecaPorNome ? `Repositor: ${g.semPecaPorNome}` : undefined} data-testid="selo-sem-peca">
-                      Repositor: não tem
-                    </span>
-                  )}
-                  <small style={mistosSmall}>
-                    {g ? `${g.criadoPor ?? "galpão"}${quando ? ` · ${quando}` : ""}` : "novo, ainda não salvo"}
-                    {g?.pedidosPresos ? ` · prende ${g.pedidosPresos.total} pedido${g.pedidosPresos.total === 1 ? "" : "s"}` : ""}
-                  </small>
-                  {aceitaNivel && g?.podeMudarNivel && (
-                    <button
-                      style={limparBtn}
-                      disabled={mudandoNivel !== null}
-                      onClick={() => void trocarNivel(g, g.nivel === "fabrica" ? "bancada" : "fabrica")}
-                      data-testid="mudar-nivel"
-                    >
-                      {g.nivel === "fabrica" ? "Voltar pra bancada" : "Acabou na fábrica"}
-                    </button>
-                  )}
-                  {travado ? (
-                    <small style={mistosSmall} title={MSG_SO_QUEM_TIROU_DEVOLVE} data-testid="item-travado">
-                      🔒 {MSG_SO_QUEM_TIROU_DEVOLVE}
-                    </small>
-                  ) : (
-                    <button
-                      style={limparBtn}
-                      onClick={() => {
-                        setGlobalSel(globalSel.filter((y) => chaveGlobal(y.produto, y.tamanho) !== chaveGlobal(x.produto, x.tamanho)));
-                        if (escolha && chaveGlobal(escolha.produto, escolha.tamanho) === chaveGlobal(x.produto, x.tamanho)) setEscolha(null);
-                      }}
-                      aria-label={`Tirar ${x.produto} ${x.tamanho ?? "todos os tamanhos"} do galpão`}
-                    >
-                      Tirar
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
 
         {emMistos && (
           <div style={quadroMistos} data-testid="quadro-mistos">
@@ -1138,6 +1096,282 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, 
           </div>
         )}
 
+        {aba === "exclusao" && (
+          <div style={colunasWrap} data-testid="exclusao-colunas">
+            {/* ---- Esquerda: o que tem na fila dela ---- */}
+            <section style={colunaBox} aria-label="Na sua fila">
+              <div style={colunaTitulo}>
+                <strong>Na sua fila</strong>
+                <small style={mistosSmall}>marque o que acabou</small>
+              </div>
+              {globalCarregando && (
+                <small style={mistosSmall} data-testid="global-carregando">
+                  Carregando a lista do galpão…
+                </small>
+              )}
+              {estadoGlobal === "erro" && (
+                <div style={globalRow}>
+                  <small style={mistosSmall} data-testid="global-erro">
+                    Não consegui carregar a lista do galpão. O que você marcar agora vale só nesta estação.
+                  </small>
+                  <button style={tamSelOff} onClick={tentarGlobalDeNovo}>
+                    Tentar de novo
+                  </button>
+                </div>
+              )}
+              {comGlobal && globalSoLeitura && (
+                <small style={mistosSmall} data-testid="global-so-leitura">
+                  {MSG_SO_SUPERVISAO_EXCLUSAO}
+                </small>
+              )}
+              {comGlobal && !globalSoLeitura && (
+                <label style={soEstacaoLabel} title="Por padrão a falta vale pro galpão inteiro">
+                  <input type="checkbox" checked={!modoGlobal} onChange={mudarModoGlobal} />
+                  Marcar só nesta estação
+                </label>
+              )}
+              <input
+                style={buscaInput}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar produto ou EAN…"
+                spellCheck={false}
+              />
+              <button type="button" style={linkBtn} onClick={() => setManualAberto((v) => !v)} aria-expanded={manualAberto}>
+                Não achou? Tirar tudo que contém…
+              </button>
+              {manualAberto && (
+                <div style={manualRow}>
+                  <input
+                    style={manualInput}
+                    value={manual}
+                    placeholder="Adicionar termo manual (ex.: Moletom)…"
+                    onChange={(e) => setManual(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        addManual();
+                      }
+                    }}
+                    spellCheck={false}
+                    autoFocus
+                  />
+                  <button style={addBtn} onClick={addManual}>
+                    Adicionar
+                  </button>
+                </div>
+              )}
+              <div style={listaColuna} className="thin-scroll">
+                {prodErro && <div style={avisoBox}>{prodErro}</div>}
+                {carregandoFila && <span style={vazio}>Carregando produtos da fila…</span>}
+                {!carregandoFila && products !== null && filtered.length === 0 && (
+                  <span style={vazio}>Nenhum produto encontrado nesta fila nem no seu lote.</span>
+                )}
+                {filtered.map((p) => {
+                  const marcado = linhaMarcada(p);
+                  const kp = chaveProdutoGlobal(p.produto ?? p.nome, p.tamanho);
+                  const tamP = (p.tamanho ?? "").toUpperCase();
+                  const sel = globalSel.find((x) => chaveProdutoGlobal(x.produto) === kp && (x.tamanho === null || x.tamanho.toUpperCase() === tamP));
+                  const g = sel && globais ? acharGlobal(globais.termos, sel.produto, sel.tamanho) : undefined;
+                  const travado = !!sel && !podeTirar(sel);
+                  const quando = g?.criadoEm ? fmtQuando(g.criadoEm) : null;
+                  return (
+                    <div key={`${p.nome}|${p.tamanho ?? ""}|${p.ean ?? ""}`} style={marcado ? linhaOn : linha} data-testid="linha-fila" data-marcado={marcado ? "1" : "0"}>
+                      {p.imagemUrl ? (
+                        <img
+                          src={miniatura(p.imagemUrl) ?? undefined}
+                          alt=""
+                          style={{ ...thumb, ...(marcado ? thumbOff : null) }}
+                          loading="lazy"
+                          decoding="async"
+                        />
+                      ) : (
+                        <span style={thumbEmpty}>?</span>
+                      )}
+                      <span style={linhaCorpo}>
+                        <span style={{ ...rowNome, ...(marcado ? rowNomeOff : null) }}>
+                          <SeloVariante nome={p.nome} tamanho="medio" style={{ marginRight: 6, verticalAlign: "middle" }} />
+                          {p.nome}
+                        </span>
+                        <span style={linhaMeta}>
+                          {p.tamanho && <span style={tamChip}>{p.tamanho}</span>}
+                          {marcado && chipOrigem(p.nome)}
+                          {p.noLote && (
+                            <span style={loteChip} title="Está num pedido do seu lote">
+                              no lote
+                            </span>
+                          )}
+                          <span style={qtdChip}>{p.quantidade}x</span>
+                          <span style={pedChip}>
+                            {p.pedidos} ped{p.pedidos === 1 ? "" : "s"}
+                          </span>
+                          {marcado && g && (
+                            <small style={mistosSmall}>
+                              {g.criadoPor ?? "galpão"}
+                              {quando ? ` · ${quando}` : ""}
+                            </small>
+                          )}
+                        </span>
+                      </span>
+                      <span style={linhaAcoes}>
+                        {marcado ? (
+                          travado ? (
+                            <small style={mistosSmall} title={MSG_SO_QUEM_TIROU_DEVOLVE}>
+                              🔒
+                            </small>
+                          ) : (
+                            <button style={voltouBtn} onClick={() => toggle(p.nome, p.tamanho ?? null)} aria-label={`Voltou ${p.nome}`}>
+                              Voltou
+                            </button>
+                          )
+                        ) : (
+                          <>
+                            <button style={faltouBtn} onClick={() => toggle(p.nome, p.tamanho ?? null, "bancada")} aria-label={`Faltou ${p.nome}`}>
+                              Faltou
+                            </button>
+                            {podeFabrica && modoGlobalEfetivo && (
+                              <button style={fabricaBtn} onClick={() => toggle(p.nome, p.tamanho ?? null, "fabrica")} aria-label={`Acabou na fábrica ${p.nome}`}>
+                                Acabou na fábrica
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </span>
+                    </div>
+                  );
+                })}
+                {orfaos.length > 0 && (
+                  <div style={orfaosWrap}>
+                    <span style={secaoTitulo}>Marcados fora desta lista</span>
+                    <div style={orfaosRow}>
+                      {orfaos.map((t) => (
+                        <span key={t} style={orfaoChip}>
+                          {t}
+                          {chipOrigem(t)}
+                          <button style={orfaoRemove} onClick={() => toggle(t)} title="Remover">
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* ---- Direita: o que está em falta agora ---- */}
+            <section style={colunaBox} aria-label="Em falta agora">
+              <div style={colunaTitulo}>
+                <strong>Em falta agora</strong>
+                <span style={{ display: "inline-flex", gap: 4 }} role="group" aria-label="Recorte da lista">
+                  {([
+                    ["tamanho", queue?.mode === "normal" ? `Do tamanho ${queue.size}` : "Do tamanho da fila"],
+                    ["meus", "Que eu marquei"],
+                    ["todos", "Galpão inteiro"],
+                  ] as const).map(([chave, rotulo]) => (
+                    <button
+                      key={chave}
+                      style={recorte === chave ? tamSelOn : tamSelOff}
+                      onClick={() => setRecorte(chave)}
+                      aria-pressed={recorte === chave}
+                    >
+                      {rotulo}
+                    </button>
+                  ))}
+                </span>
+              </div>
+              <div style={listaColuna} className="thin-scroll" data-testid="lista-galpao">
+                {aceitaNivel && (
+                  <GrupoFalta
+                    titulo="Acabou na fábrica"
+                    frase="Só a supervisão devolve."
+                    quantos={gruposGalpao.fabrica.length}
+                    vazio="Nada acabou na fábrica."
+                  >
+                    {gruposGalpao.fabrica.map(renderItemGalpao)}
+                  </GrupoFalta>
+                )}
+                <GrupoFalta
+                  titulo={aceitaNivel ? "Faltou na bancada" : "No galpão"}
+                  frase={
+                    aceitaNivel
+                      ? "O repositor foi avisado. Volta quando ele repõe ou alguém tira."
+                      : "Vale pra todas as estações até alguém tirar."
+                  }
+                  quantos={gruposGalpao.bancada.length}
+                  vazio="Nada em falta na bancada."
+                >
+                  {gruposGalpao.bancada.map(renderItemGalpao)}
+                </GrupoFalta>
+                <GrupoFalta
+                  titulo="Só nesta estação"
+                  frase="As outras mesas não veem."
+                  quantos={soAqui.length}
+                  vazio="Nada marcado só aqui."
+                >
+                  {soAqui.map((t) => (
+                    <div key={t} style={galpaoItem}>
+                      <span style={{ flex: 1 }}>{t}</span>
+                      <button style={voltouBtn} onClick={() => toggle(t)} aria-label={`Voltou ${t}`}>
+                        Voltou
+                      </button>
+                    </div>
+                  ))}
+                </GrupoFalta>
+                <div style={blackBox} data-testid="filtro-black">
+                  <div style={globalRow}>
+                    <button
+                      style={globalSw}
+                      onClick={() => setBlack((v) => !v)}
+                      role="switch"
+                      aria-checked={black}
+                      disabled={blackEstado?.tipo === "sem_permissao"}
+                      title="BLACK: esconde o que foi vendido além do estoque real"
+                    >
+                      <span style={black ? swTrackOn : swTrackOff} aria-hidden="true">
+                        <span style={black ? swKnobOn : swKnobOff} />
+                      </span>
+                      <strong>BLACK</strong>
+                    </button>
+                    <small style={mistosSmall}>
+                      {blackEstado === null
+                        ? "carregando…"
+                        : blackEstado.tipo === "sem_permissao"
+                          ? "sem permissão pra ler o estoque da loja"
+                          : blackEstado.tipo === "erro"
+                            ? `não carregou: ${blackEstado.mensagem}`
+                            : blackDaFila.length === 0
+                              ? "nada a esconder nesta fila"
+                              : `${blackDaFila.length} itens, ${blackDaFila
+                                  .reduce((s, i) => s + i.remover, 0)
+                                  .toLocaleString("pt-BR")} peças vendidas sem estoque real`}
+                    </small>
+                    {blackDaFila.length > 0 && (
+                      <button style={limparBtn} onClick={() => setBlackAberto((v) => !v)}>
+                        {blackAberto ? "Ocultar lista" : "Ver lista"}
+                      </button>
+                    )}
+                  </div>
+                  {blackAberto && blackDaFila.length > 0 && (
+                    <div style={blackLista}>
+                      {blackDaFila.map((i) => (
+                        <div key={i.termo} style={blackLinha}>
+                          <span style={{ flex: 1 }}>{i.termo}</span>
+                          <span style={mistosSmall}>
+                            real {i.estoqueDia0 ?? "?"} · site {i.siteAgora} · a chegar {i.aindaNaoRecebido}
+                          </span>
+                          <strong style={{ minWidth: 64, textAlign: "right" }}>−{i.remover}</strong>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
+          </div>
+        )}
+        {aba !== "exclusao" && (
+          <>
         <input
           style={buscaInput}
           value={search}
@@ -1191,13 +1425,27 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, 
                     <small style={mistosSmall}>
                       de outro tamanho em {x.aparece} mistos do {queue?.size}
                     </small>
+                    {faltaPorProduto.get(chaveMisto(x.produto)) && (
+                      <span style={gradeRow} data-testid="mistos-em-falta">
+                        {faltaPorProduto.get(chaveMisto(x.produto))!.faltam.map((t) => (
+                          <span key={t} style={gradeChipFalta} title="Em falta no galpão">
+                            <s>{t}</s> em falta
+                          </span>
+                        ))}
+                        {faltaPorProduto.get(chaveMisto(x.produto))!.faltam.length === faltaPorProduto.get(chaveMisto(x.produto))!.necessarios && (
+                          <span style={gradeChipFalta}>produto em falta</span>
+                        )}
+                      </span>
+                    )}
                     {marcado && queue && (
                       <span style={gradeRow}>
                         {tamanhosDaLinha(g ?? { grade: {} }, queue.size).map((t) => {
                           const n = g?.grade[t] ?? 0;
+                          const falta = n > 0 && !!tamanhoEmFalta(x.produto, t, termosFalta);
                           return (
-                            <span key={t} style={n ? gradeChip : gradeChipZero}>
-                              <b>{t}</b> {n}
+                            <span key={t} style={falta ? gradeChipFalta : n ? gradeChip : gradeChipZero} title={falta ? "Em falta no galpão" : undefined}>
+                              <b>{t}</b> {falta ? <s>{n}</s> : n}
+                              {falta ? " em falta" : ""}
                             </span>
                           );
                         })}
@@ -1234,7 +1482,7 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, 
                 ) : (
                   <span style={thumbEmpty}>?</span>
                 )}
-                <span style={{ ...rowNome, ...(marcado && aba === "exclusao" ? rowNomeOff : null) }}>
+                <span style={rowNome}>
                   <SeloVariante nome={p.nome} tamanho="medio" style={{ marginRight: 6, verticalAlign: "middle" }} />
                   {p.nome}
                 </span>
@@ -1291,12 +1539,41 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, 
         </div>
         )}
 
+          </>
+        )}
+
         {erroSalvar && <div style={avisoBox}>{erroSalvar}</div>}
         {emMistos && statusMistos && <div style={statusMistosBox}>{statusMistos}</div>}
         {emMistos && textoReservadosPorOutras(reservados) && (
           <div style={reservadosBox}>{textoReservadosPorOutras(reservados)}</div>
         )}
 
+        {aba === "exclusao" ? (
+          <div style={acoesRow}>
+            <span style={rodapeInfo} data-testid="resumo-exclusao">
+              {resumoDoQueMuda}
+              {resumoDoQueMuda !== "Nada mudou." && pedidosAfetados > 0
+                ? ` ${pedidosAfetados} ${pedidosAfetados === 1 ? "pedido sai" : "pedidos saem"} da fila.`
+                : ""}
+            </span>
+            <div style={{ flex: 1 }} />
+            <MenuPopover
+              rotuloAria="Mais opções"
+              itens={[
+                { chave: "limpar-tudo", rotulo: "Limpar tudo", onSelecionar: onClear },
+                ...(comGlobal && !globalSoLeitura && globalSel.some(podeTirar)
+                  ? [{ chave: "limpar-galpao", rotulo: "Limpar do galpão", onSelecionar: () => setGlobalSel(globalSel.filter((x) => !podeTirar(x))) }]
+                  : []),
+              ]}
+            />
+            <button style={cancelarBtn} onClick={onClose}>
+              Cancelar
+            </button>
+            <button style={salvando ? { ...aplicarBtn, opacity: 0.6, cursor: "wait" } : aplicarBtn} onClick={() => void aplicar()} disabled={salvando || imprimindoMistos || mudandoNivel !== null}>
+              {salvando ? "Salvando…" : "Aplicar filtros"}
+            </button>
+          </div>
+        ) : (
         <div style={acoesRow}>
           <span style={rodapeInfo}>
             {emMistos ? (
@@ -1309,15 +1586,7 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, 
                 "Nenhum produto marcado"
               )
             ) : selected.length > 0 ? (
-              aba === "exclusao" ? (
-                <>
-                  <strong style={{ color: "var(--danger-text)" }}>{selected.length}</strong>{" "}
-                  marcado{selected.length === 1 ? "" : "s"}
-                  {comGlobal ? ` · ${globalNomes.length} no galpão${nFabrica > 0 ? ` (${nFabrica} fábrica)` : ""} · ${selected.length - globalNomes.length} só aqui` : ""} ·{" "}
-                  <strong>{pedidosAfetados}</strong> pedido{pedidosAfetados === 1 ? "" : "s"}{" "}
-                  ser{pedidosAfetados === 1 ? "á" : "ão"} ocultado{pedidosAfetados === 1 ? "" : "s"}
-                </>
-              ) : (
+              (
                 <>
                   <strong>{pedidosAfetados}</strong> pedido{pedidosAfetados === 1 ? "" : "s"}{" "}
                   fica{pedidosAfetados === 1 ? "" : "m"} visív{pedidosAfetados === 1 ? "el" : "eis"}
@@ -1331,15 +1600,6 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, 
           <button style={limparBtn} onClick={emMistos ? () => setMistos([]) : onClear} disabled={imprimindoMistos}>
             {emMistos ? "Limpar" : "Limpar tudo"}
           </button>
-          {aba === "exclusao" && comGlobal && !globalSoLeitura && (
-            <button
-              style={limparBtn}
-              onClick={() => setGlobalSel(globalSel.filter((x) => !podeTirar(x)))}
-              disabled={!globalSel.some(podeTirar)}
-            >
-              Limpar do galpão
-            </button>
-          )}
           <button style={cancelarBtn} onClick={onClose}>
             Cancelar
           </button>
@@ -1367,10 +1627,64 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, filters, 
             {salvando ? "Salvando…" : "Aplicar filtros"}
           </button>
         </div>
+        )}
       </div>
     </div>
   );
 }
+
+/** Grupo da coluna "Em falta agora": título, contagem e uma frase. */
+function GrupoFalta({ titulo, frase, quantos, vazio, children }: { titulo: string; frase: string; quantos: number; vazio: string; children: ReactNode }) {
+  return (
+    <div style={grupoBox}>
+      <div style={grupoTitulo}>
+        <strong>{titulo}</strong>
+        <span style={grupoContagem}>{quantos}</span>
+      </div>
+      <small style={mistosSmall}>{frase}</small>
+      {quantos === 0 ? <small style={vazio_}>{vazio}</small> : children}
+    </div>
+  );
+}
+
+// ---- Aba Exclusão em duas colunas ----
+const colunasWrap: CSSProperties = {
+  flex: 1,
+  minHeight: 0,
+  display: "grid",
+  gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))",
+  gap: 14,
+  overflowY: "auto",
+};
+const colunaBox: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: 8,
+  minHeight: 0,
+  minWidth: 0,
+  padding: 10,
+  background: "var(--bg-card)",
+  border: "1px solid var(--border)",
+  borderRadius: 12,
+};
+const colunaTitulo: CSSProperties = { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap", color: "var(--text)", fontSize: 14 };
+const listaColuna: CSSProperties = { flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6, paddingRight: 2 };
+const soEstacaoLabel: CSSProperties = { display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--text-muted)", cursor: "pointer" };
+const linkBtn: CSSProperties = { background: "none", border: "none", padding: 0, font: "inherit", fontSize: 12, color: "var(--accent, #4da3ff)", textDecoration: "underline", cursor: "pointer", alignSelf: "flex-start" };
+const linha: CSSProperties = { display: "flex", alignItems: "center", gap: 10, padding: "7px 9px", background: "var(--bg-input)", border: "1px solid var(--border)", borderRadius: 10 };
+const linhaOn: CSSProperties = { ...linha, borderColor: "var(--danger-border)", background: "var(--danger-bg)" };
+const linhaCorpo: CSSProperties = { flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 3 };
+const linhaMeta: CSSProperties = { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" };
+const linhaAcoes: CSSProperties = { display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 };
+const faltouBtn: CSSProperties = { padding: "6px 12px", background: "var(--warning-bg)", color: "var(--warning-text)", border: "1px solid var(--warning-dot)", borderRadius: 8, fontSize: 12, fontWeight: 800, cursor: "pointer" };
+const fabricaBtn: CSSProperties = { padding: "6px 10px", background: "var(--danger-bg)", color: "var(--danger-text)", border: "1px solid var(--danger-border)", borderRadius: 8, fontSize: 12, fontWeight: 800, cursor: "pointer" };
+const voltouBtn: CSSProperties = { padding: "5px 11px", background: "transparent", color: "var(--text-secondary)", border: "1px solid var(--border-strong)", borderRadius: 8, fontSize: 12, fontWeight: 700, cursor: "pointer" };
+const gradeChipFalta: CSSProperties = { fontFamily: "var(--font-mono)", fontSize: 11, fontWeight: 700, padding: "1px 7px", borderRadius: 6, background: "var(--danger-bg)", color: "var(--danger-text)", border: "1px solid var(--danger-border)" };
+const grupoBox: CSSProperties = { display: "flex", flexDirection: "column", gap: 5, padding: "8px 0", borderBottom: "1px solid var(--border)" };
+const grupoTitulo: CSSProperties = { display: "flex", alignItems: "center", gap: 8, color: "var(--text)", fontSize: 13 };
+const grupoContagem: CSSProperties = { fontFamily: "var(--font-mono)", fontSize: 11, fontWeight: 800, padding: "1px 8px", borderRadius: 999, background: "var(--bg-input)", border: "1px solid var(--border)", color: "var(--text-secondary)" };
+const vazio_: CSSProperties = { color: "var(--text-faint)", fontSize: 12 };
+const galpaoItemCol: CSSProperties = { display: "flex", flexDirection: "column", gap: 4 };
 
 function semAcento(s: string): string {
   return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -1387,8 +1701,8 @@ const overlay: CSSProperties = {
 };
 
 const box: CSSProperties = {
-  width: 620,
-  maxWidth: "94vw",
+  width: 980,
+  maxWidth: "96vw",
   height: "min(720px, 90vh)",
   background: "var(--bg-elevated)",
   border: "1px solid var(--border-strong)",
@@ -1900,7 +2214,6 @@ const tamSelOn: CSSProperties = {
   color: "#fff",
   fontWeight: 700,
 };
-const galpaoLista: CSSProperties = { display: "flex", flexDirection: "column", gap: 4, maxHeight: 140, overflowY: "auto" };
 const galpaoItem: CSSProperties = { display: "flex", alignItems: "center", gap: 8, fontSize: 13 };
 
 const nivelBancadaChip: CSSProperties = {

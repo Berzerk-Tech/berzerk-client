@@ -749,6 +749,36 @@ export function devolverLote(
   });
 }
 
+export type MotivoMantidoEmFalta = "iniciado" | "sem_peca_em_falta" | "nao_e_seu" | "ocupado";
+
+export type DevolverEmFaltaResposta = {
+  devolvidos: number;
+  ids: string[];
+  mantidos: { id: string; motivo: MotivoMantidoEmFalta }[];
+};
+
+/**
+ * Devolve pra fila os pedidos do lote com peça em falta no galpão (sem PIN).
+ * O nexus confere cada um e só devolve o que não foi iniciado. 404 da rota →
+ * `null` (nexus sem a rota: a mesa esconde o botão).
+ */
+export async function devolverEmFalta(orderIds: string[]): Promise<DevolverEmFaltaResposta | null> {
+  try {
+    const r = await apiRequest<Partial<DevolverEmFaltaResposta>>("/separacao/lote/devolver-em-falta", {
+      method: "POST",
+      body: { orderIds: orderIds.slice(0, 500) },
+    });
+    return {
+      devolvidos: typeof r.devolvidos === "number" ? r.devolvidos : (r.ids?.length ?? 0),
+      ids: Array.isArray(r.ids) ? r.ids : [],
+      mantidos: Array.isArray(r.mantidos) ? r.mantidos : [],
+    };
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return null;
+    throw e;
+  }
+}
+
 /**
  * LISTA IMPRESSA: avisa o nexus que a folha de picking destes pedidos saiu na
  * impressora. A partir daí eles ficam PRESOS na mesa da operadora — o janitor

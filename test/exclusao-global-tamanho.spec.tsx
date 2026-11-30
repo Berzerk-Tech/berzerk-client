@@ -100,8 +100,8 @@ describe("Filtro Exclusão do galpão por tamanho", () => {
   it("com aceitaTamanho: mesa de puros pré-seleciona o tamanho da mesa e envia no POST", async () => {
     getExclusoesGlobais.mockResolvedValue({ termos: [], atualizadoEm: null, aceitaTamanho: true });
     render(<PickingFiltersModal {...props} />);
-    await waitFor(() => expect(screen.getByText("Em todas as estações")).toBeTruthy());
-    fireEvent.click(screen.getByText("Camiseta Zeus"));
+    await waitFor(() => expect(screen.getByText("Marcar só nesta estação")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Faltou Camiseta Zeus" }));
     const box = await screen.findByTestId("escolha-tamanho");
     expect(box.querySelector('[aria-pressed="true"]')?.textContent).toBe("M");
     // Um clique já marca: sem botão de confirmação.
@@ -116,8 +116,8 @@ describe("Filtro Exclusão do galpão por tamanho", () => {
   it("mistos: padrão é o tamanho da linha clicada", async () => {
     getExclusoesGlobais.mockResolvedValue({ termos: [], atualizadoEm: null, aceitaTamanho: true });
     render(<PickingFiltersModal {...props} queue={{ mode: "total", size: "M", sizes: ["M"] }} />);
-    await waitFor(() => expect(screen.getByText("Em todas as estações")).toBeTruthy());
-    fireEvent.click(await screen.findByText("Camiseta Zeus"));
+    await waitFor(() => expect(screen.getByText("Marcar só nesta estação")).toBeTruthy());
+    fireEvent.click(await screen.findByRole("button", { name: "Faltou Camiseta Zeus" }));
     const box = await screen.findByTestId("escolha-tamanho");
     expect(box.querySelector('[aria-pressed="true"]')?.textContent).toBe("M");
     fireEvent.click(screen.getByRole("button", { name: "Aplicar filtros" }));
@@ -127,8 +127,8 @@ describe("Filtro Exclusão do galpão por tamanho", () => {
   it("trocar o tamanho na faixa substitui a marcação; Desfazer tira e nada vai pro servidor", async () => {
     getExclusoesGlobais.mockResolvedValue({ termos: [], atualizadoEm: null, aceitaTamanho: true });
     const { unmount } = render(<PickingFiltersModal {...props} />);
-    await waitFor(() => expect(screen.getByText("Em todas as estações")).toBeTruthy());
-    fireEvent.click(screen.getByText("Camiseta Zeus"));
+    await waitFor(() => expect(screen.getByText("Marcar só nesta estação")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Faltou Camiseta Zeus" }));
     const box = await screen.findByTestId("escolha-tamanho");
     fireEvent.click(within(box).getByRole("button", { name: "G" }));
     fireEvent.click(screen.getByRole("button", { name: "Aplicar filtros" }));
@@ -139,9 +139,10 @@ describe("Filtro Exclusão do galpão por tamanho", () => {
 
     adicionarExclusaoGlobal.mockClear();
     render(<PickingFiltersModal {...props} />);
-    await waitFor(() => expect(screen.getByText("Em todas as estações")).toBeTruthy());
-    fireEvent.click(screen.getByText("Camiseta Zeus"));
-    fireEvent.click(await screen.findByRole("button", { name: "Desfazer" }));
+    await waitFor(() => expect(screen.getByText("Marcar só nesta estação")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Faltou Camiseta Zeus" }));
+    // O "Desfazer" é o próprio "Voltou" do item novo, ainda não salvo.
+    fireEvent.click(await screen.findByRole("button", { name: "Tirar Camiseta Zeus M do galpão" }));
     expect(screen.queryByTestId("escolha-tamanho")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Aplicar filtros" }));
     await waitFor(() => expect(props.onApply).toHaveBeenCalledTimes(2));
@@ -151,8 +152,8 @@ describe("Filtro Exclusão do galpão por tamanho", () => {
   it("API velha (sem aceitaTamanho): sem seletor, marca direto, sem tamanho", async () => {
     getExclusoesGlobais.mockResolvedValue({ termos: [], atualizadoEm: null });
     render(<PickingFiltersModal {...props} />);
-    await waitFor(() => expect(screen.getByText("Em todas as estações")).toBeTruthy());
-    fireEvent.click(screen.getByText("Camiseta Zeus"));
+    await waitFor(() => expect(screen.getByText("Marcar só nesta estação")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Faltou Camiseta Zeus" }));
     expect(screen.queryByTestId("escolha-tamanho")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Aplicar filtros" }));
     await waitFor(() => expect(adicionarExclusaoGlobal).toHaveBeenCalledWith("Camiseta Zeus"));
@@ -168,6 +169,8 @@ describe("Filtro Exclusão do galpão por tamanho", () => {
       ],
     });
     render(<PickingFiltersModal {...props} />);
+    // O recorte padrão é "Do tamanho M": o item de P só aparece em "Galpão inteiro".
+    fireEvent.click(await screen.findByRole("button", { name: "Galpão inteiro" }));
     const lista = await screen.findByTestId("lista-galpao");
     expect(lista.textContent).toContain("prende 7 pedidos");
     expect(lista.textContent).toContain("Todos");
@@ -187,6 +190,7 @@ describe("Filtro Exclusão do galpão por tamanho", () => {
       new ApiError(403, "forbidden", { error: "exclusao_global_nao_permitida" }),
     );
     render(<PickingFiltersModal {...props} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Galpão inteiro" }));
     fireEvent.click(await screen.findByRole("button", { name: /Tirar Moletom Cargo P do galpão/ }));
     fireEvent.click(screen.getByRole("button", { name: "Aplicar filtros" }));
     await waitFor(() => expect(screen.getByText(/Só quem tirou ou a supervisão devolve/)).toBeTruthy());

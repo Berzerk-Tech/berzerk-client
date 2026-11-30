@@ -1,5 +1,5 @@
 // Exclusão GLOBAL ("falta no galpão", Stefhany 04/11/2026) na aba Exclusão do
-// Filtro Inteligente: união global ∪ local, switch "Em todas as estações",
+// Filtro Inteligente: união global ∪ local, switch "Marcar só nesta estação",
 // chips de origem e o PUT só quando a global mudou.
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -57,13 +57,13 @@ beforeEach(() => {
 describe("Filtro Exclusão com lista do galpão", () => {
   it("mostra o termo global marcado com chip 'galpão' e o switch; marcar novo (switch ligado) salva na global", async () => {
     render(<PickingFiltersModal {...props} />);
-    await waitFor(() => expect(screen.getByText("Em todas as estações")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Marcar só nesta estação")).toBeTruthy());
     await waitFor(() => expect(screen.getByText("galpão")).toBeTruthy());
     expect(screen.getByText("galpão").getAttribute("title")).toContain("Stefhany");
 
     // Marca um novo (vai pra global) e desmarca o Moletom (sai da global): diff por termo.
-    fireEvent.click(screen.getByText("Camiseta Zeus"));
-    fireEvent.click(screen.getByText("Moletom Cargo"));
+    fireEvent.click(screen.getByRole("button", { name: "Faltou Camiseta Zeus" }));
+    fireEvent.click(screen.getByRole("button", { name: "Voltou Moletom Cargo" }));
     fireEvent.click(screen.getByRole("button", { name: "Aplicar filtros" }));
     await waitFor(() => expect(props.onApply).toHaveBeenCalledTimes(1));
     expect(adicionarExclusaoGlobal).toHaveBeenCalledTimes(1);
@@ -79,7 +79,7 @@ describe("Filtro Exclusão com lista do galpão", () => {
     localStorage.setItem("berzerk_exclusao_global_v1", "0");
     render(<PickingFiltersModal {...props} />);
     await waitFor(() => screen.getByText("galpão"));
-    fireEvent.click(screen.getByText("Camiseta Zeus"));
+    fireEvent.click(screen.getByRole("button", { name: "Faltou Camiseta Zeus" }));
     expect(screen.getByText("só aqui")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Aplicar filtros" }));
     await waitFor(() => expect(props.onApply).toHaveBeenCalledTimes(1));
@@ -92,7 +92,7 @@ describe("Filtro Exclusão com lista do galpão", () => {
     adicionarExclusaoGlobal.mockRejectedValue(new Error("500"));
     render(<PickingFiltersModal {...props} />);
     await waitFor(() => screen.getByText("galpão"));
-    fireEvent.click(screen.getByText("Camiseta Zeus"));
+    fireEvent.click(screen.getByRole("button", { name: "Faltou Camiseta Zeus" }));
     fireEvent.click(screen.getByRole("button", { name: "Aplicar filtros" }));
     await waitFor(() => expect(screen.getByText(/Não consegui salvar a exclusão do galpão/)).toBeTruthy());
     expect(props.onApply).not.toHaveBeenCalled();
@@ -103,8 +103,8 @@ describe("Filtro Exclusão com lista do galpão", () => {
     getExclusoesGlobais.mockResolvedValue(null);
     render(<PickingFiltersModal {...props} />);
     await waitFor(() => screen.getByText("Camiseta Zeus"));
-    fireEvent.click(screen.getByText("Camiseta Zeus"));
-    expect(screen.queryByText("Em todas as estações")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Faltou Camiseta Zeus" }));
+    expect(screen.queryByText("Marcar só nesta estação")).toBeNull();
     expect(screen.queryByText("só aqui")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Aplicar filtros" }));
     await waitFor(() => expect(props.onApply).toHaveBeenCalledTimes(1));
@@ -118,10 +118,10 @@ describe("Filtro Exclusão com lista do galpão", () => {
     render(<PickingFiltersModal {...props} />);
     await waitFor(() => expect(screen.getByText("galpão")).toBeTruthy());
     expect(screen.getByText("Só a supervisão altera os produtos em falta.")).toBeTruthy();
-    expect(screen.queryByText("Em todas as estações")).toBeNull();
+    expect(screen.queryByText("Marcar só nesta estação")).toBeNull();
     expect(screen.queryByText("Limpar do galpão")).toBeNull();
-    fireEvent.click(screen.getByText("Camiseta Zeus"));
-    fireEvent.click(screen.getByText("Moletom Cargo")); // global: não sai
+    fireEvent.click(screen.getByRole("button", { name: "Faltou Camiseta Zeus" }));
+    expect(screen.queryByRole("button", { name: "Voltou Moletom Cargo" })).toBeNull(); // global: não sai (cadeado)
     fireEvent.click(screen.getByRole("button", { name: "Aplicar filtros" }));
     await waitFor(() => expect(props.onApply).toHaveBeenCalledTimes(1));
     expect(adicionarExclusaoGlobal).not.toHaveBeenCalled();
@@ -132,8 +132,9 @@ describe("Filtro Exclusão com lista do galpão", () => {
   it("podeEditar:true (ou ausente) mantém os controles", async () => {
     getExclusoesGlobais.mockResolvedValue({ ...GLOBAIS, podeEditar: true });
     render(<PickingFiltersModal {...props} />);
-    await waitFor(() => expect(screen.getByText("Em todas as estações")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Marcar só nesta estação")).toBeTruthy());
     expect(screen.queryByText("Só a supervisão altera os produtos em falta.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Mais opções" }));
     expect(screen.getByText("Limpar do galpão")).toBeTruthy();
   });
 
@@ -141,7 +142,7 @@ describe("Filtro Exclusão com lista do galpão", () => {
     adicionarExclusaoGlobal.mockRejectedValue(new ApiError(403, "forbidden", {}));
     render(<PickingFiltersModal {...props} />);
     await waitFor(() => screen.getByText("galpão"));
-    fireEvent.click(screen.getByText("Camiseta Zeus"));
+    fireEvent.click(screen.getByRole("button", { name: "Faltou Camiseta Zeus" }));
     fireEvent.click(screen.getByRole("button", { name: "Aplicar filtros" }));
     await waitFor(() => expect(screen.getByText("Só a supervisão altera os produtos em falta.")).toBeTruthy());
     expect(props.onApply).not.toHaveBeenCalled();

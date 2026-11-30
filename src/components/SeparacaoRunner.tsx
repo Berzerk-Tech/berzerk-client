@@ -28,7 +28,28 @@ import { ordenarPorTamanho } from "../lib/tamanhos";
 import { AVISO_PEDIDO_SAIU, proximoPedidoAposRefresh } from "../lib/pedidoFixo";
 import { LARGURA_CARD, imagemRedimensionada, miniatura } from "../lib/imagens";
 import { subscribeEventos } from "../lib/realtime";
-import { getExclusoesGlobais, termosGlobais, type ExclusoesGlobais } from "../services/exclusoesGlobais";
+import {
+  MSG_SO_QUEM_TIROU_DEVOLVE,
+  MSG_SO_SUPERVISAO_EXCLUSAO,
+  MSG_SO_SUPERVISAO_FABRICA,
+  adicionarExclusaoGlobal,
+  ehExclusaoNaoEncontrada,
+  ehExclusaoNaoPermitida,
+  getExclusoesGlobais,
+  removerExclusaoGlobal,
+  termosGlobais,
+  type ExclusaoGlobal,
+  type ExclusoesGlobais,
+} from "../services/exclusoesGlobais";
+import {
+  avisoDeMudancaNoGalpao,
+  faltaDoItem,
+  faltaParaOFim,
+  idsComFalta,
+  quemQuandoFalta,
+  rotuloDoTermo,
+} from "../lib/faltaNoGalpao";
+import { nivelParaEnvio } from "../lib/exclusaoGlobalTamanho";
 import { itemParecidoDoPedido, itemSize } from "../lib/itemParecido";
 import { onBeforeForcedLogout } from "../lib/idleSession";
 import { onAntesDeBloquear } from "../lib/updateGate";
@@ -79,6 +100,7 @@ import {
   avisoAwbColetado,
   claimLote,
   completeSeparacao,
+  devolverEmFalta,
   devolverLote,
   getMe,
   getMeusPedidos,
@@ -590,6 +612,13 @@ export function SeparacaoRunner({
   // `filtrosEfetivos` = local ∪ global é o que recorta e consulta.
   const [exclusoesGlobais, setExclusoesGlobais] = useState<ExclusoesGlobais | null>(null);
   const termosDoGalpao = useMemo(() => termosGlobais(exclusoesGlobais), [exclusoesGlobais]);
+  /** Lista completa do galpão (com tamanho e nível): é ela que marca a peça em falta na mesa. */
+  const termosFalta = useMemo(() => exclusoesGlobais?.termos ?? null, [exclusoesGlobais]);
+  /** Enquanto esta estação grava na lista (ou logo depois), o aviso de "outra estação marcou" fica quieto. */
+  const salvandoGlobalRef = useRef(0);
+  const marcarEscritaPropria = useCallback((salvando: boolean) => {
+    salvandoGlobalRef.current = salvando ? Number.MAX_SAFE_INTEGER : Date.now() + 4000;
+  }, []);
   // BLACK: estado da busca (estoque da loja + fotos dos dias de bombada) e os
   // itens que valem pra ESTA fila. `blackRef` é o que o claim e o recorte leem.
   // Liga/desliga é da ESTAÇÃO (tela "Escolha a fila" e Filtro Inteligente), não da fila.
@@ -718,6 +747,19 @@ export function SeparacaoRunner({
    * primeiro card a cada conclusão, e as separadoras reconferiam o que já
    * tinham feito (relato do 1º dia na 0.9.4).
    */
+  /**
+   * `loteVisivel` + pedidos com peça em falta no galpão no fim (o da mesa e os
+   * já iniciados não saem do lugar): a ordem em que a mesa ESCOLHE o próximo.
+   */
+  const ordemDaMesa = useCallback(
+    (pedidos: Order[], pulados: Set<string>, filtros: QueueFilters): Order[] => {
+      const protegidos = new Set<string>(iniciadosRef.current);
+      if (orderRef.current) protegidos.add(orderRef.current.id);
+      for (const o of pedidos) if (o.iniciadoEm) protegidos.add(o.id);
+      return faltaParaOFim(loteVisivel(pedidos, pulados, filtros, queue.size), globaisRef.current?.termos, protegidos);
+    },
+    [queue.size],
+  );
   const puxarLote = useCallback(
     async (opts?: { preservarAtual?: boolean; depoisDe?: string; novaLista?: boolean; reserva?: boolean; porFiltro?: boolean; forcar?: boolean }): Promise<Order[] | undefined> => {
       // Reposição em background (push do WS, troca de filtro) cede a vez: o
@@ -836,7 +878,7 @@ export function SeparacaoRunner({
           termosGlobais(globaisRef.current),
         );
         efetivosRef.current = filtrosAgora;
-        const visiveisAgora = loteVisivel(orders, puladosRef.current, filtrosAgora, queue.size);
+        const visiveisAgora = ordemDaMesa(orders, puladosRef.current, filtrosAgora);
         // PEDIDO FIXO (10/11): refresh nunca troca o pedido da mesa. Se ele
         // ainda vem na resposta, fica (filtro e leitura não importam); só a
         // troca de filtro pela própria operadora (`porFiltro`) cede o pedido
@@ -960,11 +1002,16 @@ export function SeparacaoRunner({
           // Resposta mais velha chegando depois da mais nova: descarta.
           if (!vivo || minha !== seq) return;
           const mudou = carregado && (globaisRef.current?.atualizadoEm ?? null) !== (g?.atualizadoEm ?? null);
+          const antes = carregado ? (globaisRef.current?.termos ?? null) : null;
           carregado = true;
           globaisRef.current = g;
           setExclusoesGlobais(g);
           if (aviso && mudou) {
-            showNotice("Exclusão do galpão atualizada.");
+            // Termo novo/que saiu: diz qual e quantos pedidos dela têm a peça. Escrita desta
+            // estação (modal, botão "Faltou") não avisa a própria operadora.
+            const propria = Date.now() < salvandoGlobalRef.current;
+            const frase = !propria && antes && g ? avisoDeMudancaNoGalpao(antes, g.termos, loteRef.current) : null;
+            if (!propria) showNotice(frase ?? "Exclusão do galpão atualizada.");
             efetivosRef.current = comGlobais(comBlack(locaisRef.current, blackRef.current), termosGlobais(g));
             void puxarLote({ preservarAtual: true });
           }
@@ -1322,7 +1369,7 @@ export function SeparacaoRunner({
     // (ele vai pro fim), nunca devolve — a lista fica até o fim do dia.
     const candidatos = candidatosDepoisDe(ord.id);
     const puladosNovos = new Set(puladosRef.current).add(ord.id);
-    const visiveisAgora = loteVisivel(loteRef.current, puladosNovos, efetivosRef.current, queue.size);
+    const visiveisAgora = ordemDaMesa(loteRef.current, puladosNovos, efetivosRef.current);
     const proximo =
       candidatos.map((id) => visiveisAgora.find((o) => o.id === id)).find(Boolean) ??
       visiveisAgora.find((o) => o.id !== ord.id) ??
@@ -1947,7 +1994,125 @@ export function SeparacaoRunner({
    */
   // Memoizado: o runner re-renderiza a cada leitura RFID e o Filtro Mistos
   // reconstrói peças por pedido — não é pra rodar por leitura.
-  const visiveis = useMemo(() => loteVisivel(lote, pulados, filtrosEfetivos, queue.size), [lote, pulados, filtrosEfetivos, queue.size]);
+  const idsProtegidosDaFalta = useMemo(() => {
+    const ids = new Set<string>(iniciadosRef.current);
+    if (order) ids.add(order.id);
+    for (const o of lote) if (o.iniciadoEm) ids.add(o.id);
+    return ids;
+  }, [lote, order]);
+  const visiveis = useMemo(() => {
+    const base = loteVisivel(lote, pulados, filtrosEfetivos, queue.size);
+    // Pedido com peça em falta vai pro fim; o da mesa e os já iniciados não saem do lugar.
+    return faltaParaOFim(base, termosFalta, idsProtegidosDaFalta);
+  }, [lote, pulados, filtrosEfetivos, queue.size, termosFalta, idsProtegidosDaFalta]);
+  /** Pedidos do lote com peça em falta (todos, pro selo) e os que dá pra devolver (fora o da mesa e os iniciados). */
+  const faltaIds = useMemo(() => new Set(idsComFalta(lote, termosFalta)), [lote, termosFalta]);
+  const idsDevolviveisEmFalta = useMemo(
+    () => [...faltaIds].filter((id) => !idsProtegidosDaFalta.has(id)),
+    [faltaIds, idsProtegidosDaFalta],
+  );
+  // === Peça em falta no galpão: devolver os pedidos e marcar/tirar direto do card ===
+  const [devolverFaltaOpen, setDevolverFaltaOpen] = useState(false);
+  const [devolvendoFalta, setDevolvendoFalta] = useState(false);
+  const [semRotaDevolverFalta, setSemRotaDevolverFalta] = useState(false);
+  const podeDevolverEmFalta =
+    exclusoesGlobais?.devolverEmFalta === true && !semRotaDevolverFalta && idsDevolviveisEmFalta.length > 0;
+  const devolverEmFaltaConfirmar = async () => {
+    setDevolverFaltaOpen(false);
+    if (devolvendoFalta) return;
+    if (puxandoRef.current || completingRef.current) {
+      showNotice("Aguarde terminar a operação atual e tente de novo. Nada foi devolvido.");
+      return;
+    }
+    setDevolvendoFalta(true);
+    try {
+      const r = await devolverEmFalta(idsDevolviveisEmFalta);
+      if (!r) {
+        setSemRotaDevolverFalta(true);
+        showNotice("O servidor ainda não aceita devolver os pedidos com peça em falta.");
+        return;
+      }
+      const foram = new Set(r.ids);
+      if (foram.size > 0) {
+        const resto = loteRef.current.filter((o) => !foram.has(o.id));
+        loteRef.current = resto;
+        setLote(resto);
+        for (const id of foram) iniciadosRef.current.delete(id);
+      }
+      const iniciados = r.mantidos.filter((m) => m.motivo === "iniciado").length;
+      const outros = r.mantidos.length - iniciados;
+      showNotice(
+        `${r.devolvidos} ${r.devolvidos === 1 ? "pedido devolvido" : "pedidos devolvidos"}.` +
+          (iniciados > 0 ? ` ${iniciados} ${iniciados === 1 ? "ficou" : "ficaram"}: já ${iniciados === 1 ? "iniciado" : "iniciados"}.` : "") +
+          (outros > 0 ? ` ${outros} ${outros === 1 ? "ficou" : "ficaram"} com você.` : ""),
+      );
+      void puxarLote({ preservarAtual: true });
+    } catch (e) {
+      showNotice(`Não devolvi: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setDevolvendoFalta(false);
+    }
+  };
+
+  const [faltouItem, setFaltouItem] = useState<OrderItem | null>(null);
+  const [faltouNivel, setFaltouNivel] = useState<"bancada" | "fabrica">("bancada");
+  const aplicarGalpao = (g: ExclusoesGlobais) => {
+    globaisRef.current = g;
+    setExclusoesGlobais(g);
+    efetivosRef.current = comGlobais(comBlack(locaisRef.current, blackRef.current), termosGlobais(g));
+    void puxarLote({ preservarAtual: true });
+  };
+  const faltouConfirmar = async () => {
+    const it = faltouItem;
+    setFaltouItem(null);
+    if (!it?.nome) return;
+    marcarEscritaPropria(true);
+    try {
+      const g0 = globaisRef.current;
+      const tam = g0?.aceitaTamanho ? itemSize(it, { sufixoSemHifen: true }) : null;
+      const nivel = nivelParaEnvio(g0, faltouNivel);
+      const r = await adicionarExclusaoGlobal(it.nome, tam, nivel);
+      if (!r) {
+        showNotice("O servidor ainda não aceita a exclusão do galpão.");
+        return;
+      }
+      aplicarGalpao(r);
+      showNotice(`${it.nome} marcado em falta pro galpão.`);
+    } catch (e) {
+      showNotice(
+        ehExclusaoNaoPermitida(e)
+          ? nivelParaEnvio(globaisRef.current, faltouNivel) === "fabrica"
+            ? MSG_SO_SUPERVISAO_FABRICA
+            : MSG_SO_SUPERVISAO_EXCLUSAO
+          : `Não consegui marcar: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    } finally {
+      marcarEscritaPropria(false);
+    }
+  };
+  const voltouTermo = async (t: ExclusaoGlobal) => {
+    marcarEscritaPropria(true);
+    try {
+      const r = await removerExclusaoGlobal(t.id);
+      if (!r) {
+        showNotice("O servidor ainda não aceita a exclusão do galpão.");
+        return;
+      }
+      aplicarGalpao(r);
+      showNotice(`${rotuloDoTermo(t)} voltou.`);
+    } catch (e) {
+      showNotice(
+        ehExclusaoNaoPermitida(e)
+          ? MSG_SO_QUEM_TIROU_DEVOLVE
+          : ehExclusaoNaoEncontrada(e)
+            ? "Esse item já saiu do galpão."
+            : `Não consegui tirar: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    } finally {
+      marcarEscritaPropria(false);
+    }
+  };
+
   const ocultos = lote.length - visiveis.length;
   // Por que cada pedido ficou de fora (data → galpão → produto → únicos → mistos):
   // o rodapé diz o motivo, senão "87 ocultos pelo filtro" não diz QUAL filtro.
@@ -2056,7 +2221,7 @@ export function SeparacaoRunner({
     const atual = orderRef.current;
     if (atual && !passaNosFiltros(atual, fe, queue.size)) {
       const temLeitura = Array.from(progressRef.current.values()).some((pr) => pr.count > 0);
-      const proximo = loteVisivel(loteRef.current, puladosRef.current, fe, queue.size)[0];
+      const proximo = ordemDaMesa(loteRef.current, puladosRef.current, fe)[0];
       if (!temLeitura && proximo) {
         resetLeitura();
         setOrder(proximo);
@@ -2414,6 +2579,10 @@ export function SeparacaoRunner({
             setFiltersAba("mistos");
             setFiltersOpen(true);
           }}
+          faltaIds={faltaIds}
+          nEmFalta={idsDevolviveisEmFalta.length}
+          onDevolverEmFalta={podeDevolverEmFalta ? () => setDevolverFaltaOpen(true) : undefined}
+          devolvendoFalta={devolvendoFalta}
         />
         <main style={main}>
           {phase === "loading" && <Centered>Puxando próximo pedido…</Centered>}
@@ -2490,6 +2659,12 @@ export function SeparacaoRunner({
               onPular={pularAtual}
               onSupervisor={liberarOuConcluir}
               onFaltantes={() => setFaltantesOpen(true)}
+              galpao={exclusoesGlobais}
+              onFaltou={(it) => {
+                setFaltouNivel("bancada");
+                setFaltouItem(it);
+              }}
+              onVoltou={(t) => void voltouTermo(t)}
             />
           )}
         </main>
@@ -2592,6 +2767,7 @@ export function SeparacaoRunner({
           emConferencia={novaLista || emConferenciaForaDoFiltro?.entregaEmMaos ? null : emConferenciaForaDoFiltro}
           operadora={operadora}
           exclusoesGlobais={termosDoGalpao}
+          termosFalta={termosFalta}
           onListaImpressa={marcarLotePresoLocalmente}
           onImprimindo={(v) => {
             imprimindoRef.current = v;
@@ -2620,12 +2796,55 @@ export function SeparacaoRunner({
           onClose={() => setFaltantesOpen(false)}
         />
       )}
+      {devolverFaltaOpen && (
+        <ConfirmDialog
+          titulo="Devolver pedidos com peça em falta"
+          mensagem={`Devolver ${idsDevolviveisEmFalta.length} ${idsDevolviveisEmFalta.length === 1 ? "pedido com peça em falta" : "pedidos com peça em falta"} pra fila? Eles voltam quando a peça for reposta.`}
+          confirmarLabel="Devolver"
+          tom="warning"
+          onConfirm={() => void devolverEmFaltaConfirmar()}
+          onCancel={() => setDevolverFaltaOpen(false)}
+        />
+      )}
+      {faltouItem && (
+        <ConfirmDialog
+          titulo="Peça em falta"
+          mensagem={
+            <span style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <span>{`Marcar ${rotuloDoItem(faltouItem)} em falta pro galpão inteiro?`}</span>
+              {exclusoesGlobais?.aceitaNivel && exclusoesGlobais.podeMarcarFabrica && (
+                <span style={{ display: "flex", gap: 8 }}>
+                  <button
+                    type="button"
+                    style={faltouNivel === "bancada" ? faltaNivelOn : faltaNivelOff}
+                    onClick={() => setFaltouNivel("bancada")}
+                  >
+                    Faltou na bancada
+                  </button>
+                  <button
+                    type="button"
+                    style={faltouNivel === "fabrica" ? faltaNivelOn : faltaNivelOff}
+                    onClick={() => setFaltouNivel("fabrica")}
+                  >
+                    Acabou na fábrica
+                  </button>
+                </span>
+              )}
+            </span>
+          }
+          confirmarLabel="Marcar em falta"
+          tom="warning"
+          onConfirm={() => void faltouConfirmar()}
+          onCancel={() => setFaltouItem(null)}
+        />
+      )}
       {filtersOpen && (
         <PickingFiltersModal
           filters={filters}
           queue={queue}
           lote={lote}
           exclusoesGlobaisIniciais={exclusoesGlobais}
+          onSalvandoExclusao={marcarEscritaPropria}
           abaInicial={filtersAba}
           onReservarMistos={queue.mode === "total" && !pedidoInicial ? reservarMistos : undefined}
           jaTirados={jaTiradosMistos}
@@ -2928,6 +3147,10 @@ function LoteSidebar({
   mistosProdutos,
   mistosImagens,
   onAbrirFiltroMistos,
+  faltaIds,
+  nEmFalta,
+  onDevolverEmFalta,
+  devolvendoFalta,
 }: {
   queue: { mode: SeparationMode; size: string; sizes: string[]; canal?: CanalSeparacao };
   /** JÁ na ordem local e JÁ filtrado — a sidebar não recorta nada por conta. */
@@ -2962,6 +3185,13 @@ function LoteSidebar({
   mistosProdutos: string[];
   mistosImagens: Record<string, string | null>;
   onAbrirFiltroMistos: () => void;
+  /** Pedidos do lote com peça em falta no galpão (selo no card). */
+  faltaIds: ReadonlySet<string>;
+  /** Quantos deles dá pra devolver (fora o da mesa e os iniciados). */
+  nEmFalta: number;
+  /** Ausente = o nexus não aceita a rota (botão escondido). */
+  onDevolverEmFalta?: () => void;
+  devolvendoFalta: boolean;
 }) {
   const [busca, setBusca] = useState("");
   const [mistosAberto, setMistosAberto] = useState<boolean>(lerMistosPainelAberto);
@@ -3144,6 +3374,7 @@ function LoteSidebar({
           <div key={o.id} style={cardSlot}>
             {pulados.has(o.id) && <span style={puladoChip}>pulado</span>}
             {!pulados.has(o.id) && o.entregaEmMaos && <span style={entregaChip}>Entrega em mãos</span>}
+            {faltaIds.has(o.id) && <span style={faltaChip}>peça em falta</span>}
             {!pulados.has(o.id) && !o.entregaEmMaos && numeroDaLista.has(o.id) && (
               <span style={numeroListaChip}>Lista {numeroDaLista.get(o.id)}</span>
             )}
@@ -3160,8 +3391,20 @@ function LoteSidebar({
           </span>
         )}
       </div>
-      {(restantes !== null || ocultos > 0) && (
+      {(restantes !== null || ocultos > 0 || nEmFalta > 0) && (
         <div style={sidebarFooter}>
+          {nEmFalta > 0 && (
+            <div style={faltaRodape}>
+              <span>
+                {nEmFalta} com peça em falta
+              </span>
+              {onDevolverEmFalta && (
+                <button type="button" style={faltaDevolverBtn} onClick={onDevolverEmFalta} disabled={devolvendoFalta}>
+                  {devolvendoFalta ? "Devolvendo…" : `Devolver os ${nEmFalta} com peça em falta`}
+                </button>
+              )}
+            </div>
+          )}
           {/* Os OCULTOS são pedidos que continuam reservados pra ela — o filtro
               só some com eles da vista. Sem esta linha o lote "encolhia" sem
               explicação e ela achava que tinha perdido pedido. */}
@@ -3525,6 +3768,13 @@ function QueueCard({
   );
 }
 
+/** "Oversized - Zeus M": nome do item com o tamanho quando o nome não o traz. */
+function rotuloDoItem(it: OrderItem): string {
+  const nome = it.nome ?? it.sku ?? "a peça";
+  const t = itemSize(it, { sufixoSemHifen: true });
+  return t && !nome.toUpperCase().endsWith(t) ? `${nome} ${t}` : nome;
+}
+
 /** Tamanho pra EXIBIR/ordenar no card: aceita o token final sem hífen ("Symbol GG"). */
 const tamanhoDoCard = (it: OrderItem): string | null => itemSize(it, { sufixoSemHifen: true });
 
@@ -3630,6 +3880,9 @@ function OrderView({
   onPular,
   onSupervisor,
   onFaltantes,
+  galpao,
+  onFaltou,
+  onVoltou,
 }: {
   order: Order;
   progress: Map<string, ItemProgress>;
@@ -3649,6 +3902,10 @@ function OrderView({
   onPular: () => void;
   onSupervisor: () => void;
   onFaltantes: () => void;
+  /** Lista do galpão (null = nexus antigo: sem selo nem botão). */
+  galpao: ExclusoesGlobais | null;
+  onFaltou: (item: OrderItem) => void;
+  onVoltou: (termo: ExclusaoGlobal) => void;
 }) {
   const totalExpected = order.items.reduce((a, it) => a + it.quantidade, 0);
   const totalDone = order.items.reduce(
@@ -3728,6 +3985,9 @@ function OrderView({
               count={progress.get(it.id)?.count ?? 0}
               cardW={cardW}
               excedido={excedidos.has(it.id)}
+              galpao={galpao}
+              onFaltou={onFaltou}
+              onVoltou={onVoltou}
             />
           ))}
         </div>
@@ -3751,6 +4011,9 @@ function OrderView({
                   excedido={excedidos.has(it.id)}
                   offSize
                   destaque={filtroMistos}
+                  galpao={galpao}
+                  onFaltou={onFaltou}
+                  onVoltou={onVoltou}
                 />
               ))}
             </div>
@@ -3829,8 +4092,14 @@ function ItemCard({
   cardW,
   excedido,
   destaque,
+  galpao,
+  onFaltou,
+  onVoltou,
 }: {
   item: OrderItem;
+  galpao: ExclusoesGlobais | null;
+  onFaltou: (item: OrderItem) => void;
+  onVoltou: (termo: ExclusaoGlobal) => void;
   count: number;
   offSize?: boolean;
   /** Peça do Filtro Mistos: borda âmbar + faixa "FILTRO MISTOS" no pé da imagem. */
@@ -3844,6 +4113,10 @@ function ItemCard({
   const ok = count >= item.quantidade && !excedido;
   const size = tamanhoDoCard(item);
   const temVariante = varianteNumerada(item.nome) != null;
+  const falta = faltaDoItem(item, galpao?.termos);
+  const fabrica = falta?.nivel === "fabrica";
+  const quemQuando = falta ? quemQuandoFalta(falta, fmtDataHora) : "";
+  const podeEditarGalpao = galpao !== null && galpao.podeEditar !== false;
   return (
     <div
       style={{
@@ -3881,6 +4154,15 @@ function ItemCard({
         <span style={item.quantidade > 1 ? qtyBadgeMulti : qtyBadge}>x{item.quantidade}</span>
         <span style={checkRing(ok)}>{ok ? "✓" : excedido ? "!" : ""}</span>
         {destaque && <span style={faixaMistos}>FILTRO MISTOS</span>}
+        {falta && (
+          <span
+            style={fabrica ? tarjaFabrica : tarjaFalta}
+            title={`${fabrica ? "Acabou na fábrica" : "Em falta"}${quemQuando ? `: ${quemQuando}` : ""}`}
+          >
+            {fabrica ? "ACABOU NA FÁBRICA" : "EM FALTA"}
+            {quemQuando && <span style={tarjaQuem}>{quemQuando}</span>}
+          </span>
+        )}
         <SeloVariante nome={item.nome} tamanho="medio" style={destaque ? { ...seloNaFoto, bottom: 32 } : seloNaFoto} />
       </div>
       <div style={dense ? cardBodyDense : cardBody}>
@@ -3890,6 +4172,21 @@ function ItemCard({
         <div style={cardFooter}>
           <span style={cardEan}>{item.ean ?? item.sku ?? "—"}</span>
           <span style={cardFooterRight}>
+            {galpao !== null && !falta && podeEditarGalpao && (
+              <button type="button" style={faltouBtn} onClick={() => onFaltou(item)} title="Marcar esta peça em falta pro galpão">
+                Faltou
+              </button>
+            )}
+            {falta &&
+              (falta.podeRemover === false || galpao?.podeEditar === false ? (
+                <span style={faltouBtn} title={MSG_SO_QUEM_TIROU_DEVOLVE}>
+                  🔒
+                </span>
+              ) : (
+                <button type="button" style={faltouBtn} onClick={() => onVoltou(falta)} title="Tirar a peça da lista de falta">
+                  Voltou
+                </button>
+              ))}
             <span style={excedido ? cardCountExcedido : cardCount}>
               {excedido ? `${count}/${item.quantidade}!` : `${Math.min(count, item.quantidade)}/${item.quantidade}`}
             </span>
@@ -4336,6 +4633,79 @@ const entregaChip: CSSProperties = {
 };
 
 /** Marca do pedido PULADO (fim do lote) — o card em si não muda de forma. */
+const faltaChip: CSSProperties = {
+  position: "absolute",
+  top: 4,
+  right: 6,
+  zIndex: 1,
+  fontFamily: "var(--font-mono)",
+  fontSize: 9,
+  fontWeight: 800,
+  letterSpacing: 0.4,
+  textTransform: "uppercase",
+  padding: "1px 6px",
+  borderRadius: 999,
+  background: "var(--danger-bg)",
+  color: "var(--danger-text)",
+  border: "1px solid var(--danger-border)",
+  pointerEvents: "none",
+};
+
+const faltaRodape: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  gap: 6,
+  color: "var(--warning-text)",
+  fontWeight: 700,
+};
+
+const faltaDevolverBtn: CSSProperties = {
+  padding: "6px 10px",
+  background: "var(--warning-bg)",
+  color: "var(--warning-text)",
+  border: "1px solid var(--warning-border, var(--border-strong))",
+  borderRadius: 8,
+  cursor: "pointer",
+  fontSize: 12,
+  fontWeight: 700,
+};
+
+const faltaNivelOn: CSSProperties = { ...faltaDevolverBtn, background: "var(--warning-dot)", color: "#1a1405" };
+const faltaNivelOff: CSSProperties = { ...faltaDevolverBtn, background: "transparent", color: "var(--text-secondary)", border: "1px solid var(--border-strong)" };
+
+/** Tarja sobre a foto da peça em falta (não pega clique: a leitura RFID e o card seguem normais). */
+const tarjaBase: CSSProperties = {
+  position: "absolute",
+  left: 0,
+  right: 0,
+  top: "38%",
+  zIndex: 3,
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  padding: "4px 0",
+  fontSize: 13,
+  fontWeight: 800,
+  letterSpacing: "0.1em",
+  textAlign: "center",
+  pointerEvents: "none",
+};
+const tarjaFalta: CSSProperties = { ...tarjaBase, background: "rgba(245, 158, 11, 0.92)", color: "#1a1405" };
+const tarjaFabrica: CSSProperties = { ...tarjaBase, background: "rgba(220, 38, 38, 0.92)", color: "#fff" };
+const tarjaQuem: CSSProperties = { fontSize: 10, fontWeight: 600, letterSpacing: 0, opacity: 0.9 };
+
+const faltouBtn: CSSProperties = {
+  padding: "2px 8px",
+  background: "transparent",
+  color: "var(--text-secondary)",
+  border: "1px solid var(--border-strong)",
+  borderRadius: 6,
+  cursor: "pointer",
+  fontSize: 11,
+  fontWeight: 700,
+};
+
 const puladoChip: CSSProperties = {
   position: "absolute",
   top: 4,

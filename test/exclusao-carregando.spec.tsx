@@ -50,8 +50,7 @@ describe("lista do galpão lenta", () => {
     getExclusoesGlobais.mockReturnValue(new Promise(() => {}));
     render(<PickingFiltersModal {...props} />);
     expect(screen.getByText(/Carregando a lista do galpão…/)).toBeTruthy();
-    const linha = await screen.findByText("Moletom Cargo");
-    fireEvent.click(linha);
+    fireEvent.click(await screen.findByRole("button", { name: "Faltou Moletom Cargo" }));
     expect(screen.getByText(/Filtro Exclusão/).textContent).not.toMatch(/\(1\)/);
     expect(screen.getByText(/Carregando a lista do galpão…/)).toBeTruthy();
   });
@@ -60,7 +59,7 @@ describe("lista do galpão lenta", () => {
     getExclusoesGlobais.mockRejectedValueOnce(new Error("timeout"));
     render(<PickingFiltersModal {...props} />);
     expect(await screen.findByText(/Não consegui carregar a lista do galpão/)).toBeTruthy();
-    fireEvent.click(await screen.findByText("Moletom Cargo"));
+    fireEvent.click(await screen.findByRole("button", { name: "Faltou Moletom Cargo" }));
     await waitFor(() => expect(screen.getByText(/Filtro Exclusão \(1\)/)).toBeTruthy());
     getExclusoesGlobais.mockResolvedValueOnce(lista([]));
     fireEvent.click(screen.getByText("Tentar de novo"));
@@ -72,7 +71,7 @@ describe("lista do galpão lenta", () => {
     getExclusoesGlobais.mockReturnValue(new Promise((r) => (resolver = r)));
     const ini = lista([T("1", "Camiseta Zeus")]);
     render(<PickingFiltersModal {...props} exclusoesGlobaisIniciais={ini as never} />);
-    fireEvent.click(await screen.findByText("Moletom Cargo"));
+    fireEvent.click(await screen.findByRole("button", { name: "Faltou Moletom Cargo" }));
     await waitFor(() => expect(screen.getByText(/Filtro Exclusão \(2\)/)).toBeTruthy());
     resolver(lista([T("1", "Camiseta Zeus")]));
     await waitFor(() => expect(getExclusoesGlobais).toHaveBeenCalled());
@@ -91,9 +90,9 @@ describe("lista do galpão lenta", () => {
       ],
     });
     render(<PickingFiltersModal {...props} exclusoesGlobaisIniciais={g} />);
-    const g1 = (await screen.findByText("Oversized - Zeus - G")).closest("button")!;
-    const g2 = screen.getByText("Oversized - Zeus - GG").closest("button")!;
-    expect(g1.textContent).toContain("✓");
-    expect(g2.textContent).not.toContain("✓");
+    const g1 = (await screen.findByText("Oversized - Zeus - G")).closest('[data-testid="linha-fila"]')!;
+    const g2 = screen.getByText("Oversized - Zeus - GG").closest('[data-testid="linha-fila"]')!;
+    expect(g1.getAttribute("data-marcado")).toBe("1");
+    expect(g2.getAttribute("data-marcado")).toBe("0");
   });
 });

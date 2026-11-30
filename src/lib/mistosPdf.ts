@@ -10,6 +10,8 @@
 import { jsPDF } from "jspdf";
 import { tamanhosDaLinha, type PickingMisto } from "./mistos";
 import { varianteNumerada } from "./varianteNumerada";
+import { tamanhoEmFalta } from "./faltaNoGalpao";
+import type { ExclusaoGlobal } from "../services/exclusoesGlobais";
 import { desenharSeloPdf, RESPIRO_SELO_PDF } from "./seloVariantePdf";
 
 export type MistosDoc = {
@@ -21,6 +23,11 @@ export type MistosDoc = {
   consulta?: boolean;
   /** Reimpressão de lista do snapshot do servidor (ex.: "REIMPRESSÃO — lista de 10/11 14:32"). Não reserva nada. */
   reimpressao?: string | null;
+  /**
+   * Lista do galpão no momento da impressão: o tamanho cuja peça está em falta
+   * sai riscado e com "FALTA" na caixa. Ausente = folha como sempre.
+   */
+  termosFalta?: ExclusaoGlobal[] | null;
 };
 
 const W = 100;
@@ -162,6 +169,15 @@ export function gerarMistosPdf(doc: MistosDoc): string {
         pdf.setLineDashPattern([], 0);
         texto(t, x + 1.6, y + 6.6, PT_TAM, "normal");
         texto(fmt(n), x + largura - 1.4, y + 7, PT_NUM, "bold", "right");
+        if (n > 0 && tamanhoEmFalta(b.linha.produto, t, doc.termosFalta)) {
+          // Risca a quantidade e escreve FALTA (texto, sem imagem) embaixo do rótulo do tamanho.
+          pdf.setFont("helvetica", "bold");
+          pdf.setFontSize(PT_NUM);
+          const larguraNum = pdf.getTextWidth(fmt(n));
+          pdf.setLineWidth(0.6);
+          pdf.line(x + largura - 1.4 - larguraNum - 0.6, y + 4.7, x + largura - 1.4 + 0.2, y + 4.7);
+          texto("FALTA", x + 1.6, y + 9.1, 6, "bold");
+        }
       });
       y += ALTURA_CAIXA + PAD_PRODUTO;
       pdf.setLineWidth(0.5);
