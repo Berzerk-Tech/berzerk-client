@@ -70,6 +70,9 @@ import { PickingFiltersModal, emptyFilters, loadFilters, saveFilters, type Aba }
 import { chaveMisto, ordenarLoteMistos, pedidoMistoDoLote, produtosJaTirados } from "../lib/mistos";
 import { motivoDaFalhaDoLote, prepararFiltroDaNovaLista, reservarComRollback, type ReservaMistosResultado } from "../lib/reservaMistos";
 import { ApiError } from "../lib/api";
+import { excluirComBlack, itensDaFila, type ItemBlack } from "../lib/black";
+import { carregarBlack, type EstadoBlack } from "../services/black";
+import { useBlackLigado } from "../lib/blackPreferencia";
 import { SeloVariante } from "./SeloVariante";
 import { varianteNumerada } from "../lib/varianteNumerada";
 import {
@@ -354,6 +357,17 @@ function comGateMistos(f: QueueFilters, suporta: boolean): QueueFilters {
   return { ...f, mistosProdutos: undefined };
 }
 
+/**
+ * Filtro BLACK (`lib/black.ts`): com ele ligado, os itens vendidos além do
+ * estoque real entram no Filtro Exclusão — no body do claim (o nexus não
+ * conhece o BLACK) e no recorte em memória. Desligado ou sem dados = intacto.
+ */
+function comBlack(f: QueueFilters, itens: ItemBlack[]): QueueFilters {
+  if (itens.length === 0) return f;
+  return { ...f, excludeProducts: excluirComBlack(f.excludeProducts, itens).termos };
+}
+const SEM_ITENS_BLACK: ItemBlack[] = [];
+
 /** Array vazio ESTÁVEL (referência fixa) pros memos que dependem dele. */
 const SEM_PRODUTOS: string[] = [];
 const SEM_TIRADOS: ReadonlyMap<string, number> = new Map();
@@ -576,6 +590,20 @@ export function SeparacaoRunner({
   // `filtrosEfetivos` = local ∪ global é o que recorta e consulta.
   const [exclusoesGlobais, setExclusoesGlobais] = useState<ExclusoesGlobais | null>(null);
   const termosDoGalpao = useMemo(() => termosGlobais(exclusoesGlobais), [exclusoesGlobais]);
+  // BLACK: estado da busca (estoque da loja + fotos dos dias de bombada) e os
+  // itens que valem pra ESTA fila. `blackRef` é o que o claim e o recorte leem.
+  // Liga/desliga é da ESTAÇÃO (tela "Escolha a fila" e Filtro Inteligente), não da fila.
+  const [blackOn] = useBlackLigado();
+  const [blackEstado, setBlackEstado] = useState<EstadoBlack | null>(null);
+  const itensBlack = useMemo(
+    () =>
+      blackOn && blackEstado?.tipo === "ok"
+        ? itensDaFila(blackEstado.resumo, queue.mode, queue.sizes)
+        : SEM_ITENS_BLACK,
+    [blackOn, blackEstado, queue.mode, queue.sizes],
+  );
+  const blackRef = useRef(itensBlack);
+  blackRef.current = itensBlack;
   const suportaMistos = useMemo(() => nexusSuportaMistos(lote), [lote]);
   const suportaMistosRef = useRef(suportaMistos);
   suportaMistosRef.current = suportaMistos;
@@ -590,8 +618,8 @@ export function SeparacaoRunner({
   locaisRef.current = filtrosLocais;
   /** O que recorta em memória: local (com o Filtro Mistos gateado pelo suporte) ∪ galpão. */
   const filtrosEfetivos = useMemo(
-    () => comGlobais(comGateMistos(filters, suportaMistos), termosDoGalpao),
-    [filters, suportaMistos, termosDoGalpao],
+    () => comGlobais(comBlack(comGateMistos(filters, suportaMistos), itensBlack), termosDoGalpao),
+    [filters, suportaMistos, termosDoGalpao, itensBlack],
   );
   const efetivosRef = useRef(filtrosEfetivos);
   efetivosRef.current = filtrosEfetivos;
@@ -731,7 +759,7 @@ export function SeparacaoRunner({
           claimLote({
             mode: queue.mode,
             sizes: queue.sizes,
-            filters: locaisRef.current,
+            filters: comBlack(locaisRef.current, blackRef.current),
             canal: queue.canal,
             ...(opts?.novaLista ? { novaLista: true } : {}),
             // Teto do lote só nos mistos; nos puros nunca vai.
@@ -804,7 +832,7 @@ export function SeparacaoRunner({
         // O gate do Filtro Mistos se decide pelo lote que ACABOU de chegar (no
         // primeiro claim o lote anterior era vazio e a ref ainda estava sem ele).
         const filtrosAgora = comGlobais(
-          comGateMistos(locaisRef.current, nexusSuportaMistos(orders)),
+          comBlack(comGateMistos(locaisRef.current, nexusSuportaMistos(orders)), blackRef.current),
           termosGlobais(globaisRef.current),
         );
         efetivosRef.current = filtrosAgora;
@@ -937,7 +965,7 @@ export function SeparacaoRunner({
           setExclusoesGlobais(g);
           if (aviso && mudou) {
             showNotice("Exclusão do galpão atualizada.");
-            efetivosRef.current = comGlobais(locaisRef.current, termosGlobais(g));
+            efetivosRef.current = comGlobais(comBlack(locaisRef.current, blackRef.current), termosGlobais(g));
             void puxarLote({ preservarAtual: true });
           }
         })
@@ -962,6 +990,52 @@ export function SeparacaoRunner({
       unsubscribe();
     };
   }, [puxarLote, showNotice]);
+
+  // BLACK ligado: busca os dados (cache de 10 min no service) e repete a cada
+  // 10 min — recebimento confirmado tira itens do BLACK sozinho. Quando o
+  // conjunto de termos muda, refaz o lote pra o servidor aplicar o recorte novo.
+  const assinaturaBlack = useMemo(() => itensBlack.map((i) => i.termo).join("|"), [itensBlack]);
+  const assinaturaBlackRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!blackOn) return;
+    let vivo = true;
+    const buscar = (forcar: boolean) =>
+      carregarBlack(forcar).then((e) => {
+        if (vivo) setBlackEstado(e);
+      });
+    void buscar(false);
+    const t = setInterval(() => void buscar(true), 10 * 60_000);
+    return () => {
+      vivo = false;
+      clearInterval(t);
+    };
+  }, [blackOn]);
+  useEffect(() => {
+    if (!blackOn) {
+      // Desligou com o BLACK já aplicado: repõe o lote sem o recorte.
+      const tinha = !!assinaturaBlackRef.current;
+      assinaturaBlackRef.current = null;
+      if (tinha) void puxarLote({ preservarAtual: true });
+      return;
+    }
+    const antes = assinaturaBlackRef.current;
+    assinaturaBlackRef.current = assinaturaBlack;
+    if (antes === assinaturaBlack || (antes === null && !assinaturaBlack)) return;
+    // Os dados costumam chegar com o 1º claim ainda em voo, e o `puxarLote`
+    // de fundo cede a vez a ele: espera terminar (até ~15 s) e repõe com o recorte novo.
+    let t: ReturnType<typeof setTimeout> | null = null;
+    const tentar = (n: number) => {
+      if ((puxandoRef.current || completingRef.current) && n < 30) {
+        t = setTimeout(() => tentar(n + 1), 500);
+        return;
+      }
+      void puxarLote({ preservarAtual: true });
+    };
+    tentar(0);
+    return () => {
+      if (t) clearTimeout(t);
+    };
+  }, [assinaturaBlack, blackOn, puxarLote]);
 
   /**
    * Avisa o servidor que a conferência deste pedido COMEÇOU
@@ -1967,7 +2041,10 @@ export function SeparacaoRunner({
     // As refs só sincronizam no próximo render; o `puxarLote` abaixo lê AGORA
     // (`locaisRef` vai no body do claim, `efetivosRef` recorta em memória).
     locaisRef.current = f;
-    const fe = comGlobais(comGateMistos(f, suportaMistosRef.current), termosGlobais(globaisRef.current));
+    const fe = comGlobais(
+      comBlack(comGateMistos(f, suportaMistosRef.current), blackRef.current),
+      termosGlobais(globaisRef.current),
+    );
     efetivosRef.current = fe;
     // Sessão de entrega em mãos não grava: a chave seria a da fila real
     // derivada do pedido, e o recorte apareceria lá depois (filtro fantasma).
