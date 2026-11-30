@@ -111,15 +111,17 @@ describe("Filtro Exclusão do galpão por tamanho", () => {
     expect(adicionarExclusaoGlobal).toHaveBeenCalledWith("Camiseta Zeus", "M");
   });
 
-  it("mistos: padrão Todos os tamanhos (sem tamanho no POST)", async () => {
+  // 30/11: nos mistos a marcação vale pro tamanho DA LINHA clicada (era "Todos" na tela, mas o Nexus já
+  // recortava pelo tamanho do fim do nome); "Todos os tamanhos" segue na faixa, por escolha.
+  it("mistos: padrão é o tamanho da linha clicada", async () => {
     getExclusoesGlobais.mockResolvedValue({ termos: [], atualizadoEm: null, aceitaTamanho: true });
     render(<PickingFiltersModal {...props} queue={{ mode: "total", size: "M", sizes: ["M"] }} />);
     await waitFor(() => expect(screen.getByText("Em todas as estações")).toBeTruthy());
     fireEvent.click(await screen.findByText("Camiseta Zeus"));
     const box = await screen.findByTestId("escolha-tamanho");
-    expect(box.querySelector('[aria-pressed="true"]')?.textContent).toBe("Todos os tamanhos");
+    expect(box.querySelector('[aria-pressed="true"]')?.textContent).toBe("M");
     fireEvent.click(screen.getByRole("button", { name: "Aplicar filtros" }));
-    await waitFor(() => expect(adicionarExclusaoGlobal).toHaveBeenCalledWith("Camiseta Zeus"));
+    await waitFor(() => expect(adicionarExclusaoGlobal).toHaveBeenCalledWith("Camiseta Zeus", "M"));
   });
 
   it("trocar o tamanho na faixa substitui a marcação; Desfazer tira e nada vai pro servidor", async () => {

@@ -36,6 +36,7 @@ import { gerarMistosPdf } from "../lib/mistosPdf";
 import { miniatura } from "../lib/imagens";
 import { printPdfBase64 } from "../lib/printer";
 import { getLabelPrinter } from "../services/printerConfig";
+import { mensagemDeImpressao, temImpressora } from "../lib/mensagemImpressao";
 import {
   getQueueProducts,
   marcarListaImpressa,
@@ -417,7 +418,7 @@ export function PickingGeralModal({
       });
       setStatus(
         out.ok
-          ? `Enviado${out.printer ? ` pra ${out.printer}` : " pra impressora padrão"}.` +
+          ? `${mensagemDeImpressao(getLabelPrinter())}${temImpressora(getLabelPrinter()) ? "." : ""}` +
             (escopo === "lote"
               ? presos > 0
                 ? ` ${presos} pedidos ficam reservados com você até o fim do dia.`

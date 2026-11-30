@@ -11,7 +11,7 @@
 
 import { ApiError, apiRequest } from "../lib/api";
 
-/** `bancada` = a separadora não achou na bancada (cai quando a reposição atende ou na virada do dia); `fabrica` = acabou na fábrica, confirmado pela supervisão. */
+/** `bancada` = a separadora não achou na bancada (cai quando a reposição atende ou alguém tira); `fabrica` = acabou na fábrica, confirmado pela supervisão. */
 export type NivelExclusao = "bancada" | "fabrica";
 
 export type ExclusaoGlobal = {

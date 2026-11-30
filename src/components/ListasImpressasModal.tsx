@@ -13,6 +13,7 @@ import { gerarMistosPdf } from "../lib/mistosPdf";
 import { gerarPickingPdf } from "../lib/pickingPdf";
 import { printPdfBase64 } from "../lib/printer";
 import { getLabelPrinter } from "../services/printerConfig";
+import { mensagemDeImpressao, temImpressora } from "../lib/mensagemImpressao";
 import {
   getListaDetalhe,
   getListas,
@@ -154,7 +155,7 @@ export function ListasImpressasModal({
       const out = await printPdfBase64(base64, { printer: getLabelPrinter(), jobName: `Reimpressão lista ${fmtDataHora(data.criadoEm)}` });
       dizer(
         out.ok
-          ? `Enviado${out.printer ? ` pra ${out.printer}` : " pra impressora padrão"}.`
+          ? `${mensagemDeImpressao(getLabelPrinter())}${temImpressora(getLabelPrinter()) ? "." : ""}`
           : `Falha ao imprimir: ${out.message ?? "motivo desconhecido"}`,
       );
     } catch (e) {

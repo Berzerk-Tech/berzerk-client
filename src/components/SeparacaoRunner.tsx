@@ -2625,6 +2625,7 @@ export function SeparacaoRunner({
           filters={filters}
           queue={queue}
           lote={lote}
+          exclusoesGlobaisIniciais={exclusoesGlobais}
           abaInicial={filtersAba}
           onReservarMistos={queue.mode === "total" && !pedidoInicial ? reservarMistos : undefined}
           jaTirados={jaTiradosMistos}

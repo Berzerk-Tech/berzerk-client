@@ -2,6 +2,7 @@
 // (`null` = todos os tamanhos). Funções puras, usadas pelo PickingFiltersModal.
 
 import type { ExclusaoGlobal, ExclusoesGlobais, NivelExclusao } from "../services/exclusoesGlobais";
+import { produtoDe } from "./mistos";
 
 export type SelGlobal = { produto: string; tamanho: string | null; /** Nível da marcação nova (só com `aceitaNivel`). */ nivel?: NivelExclusao };
 
@@ -9,6 +10,15 @@ export const TODOS_TAMANHOS = "Todos os tamanhos";
 
 export const chaveGlobal = (produto: string, tamanho: string | null | undefined): string =>
   `${produto.trim().toLowerCase()}|${(tamanho ?? "").trim().toUpperCase()}`;
+
+/**
+ * Chave do PRODUTO pra casar a linha da fila com o termo do galpão: nome sem o tamanho, minúsculo.
+ * A linha chega como "Oversized - Zeus - G" e o Nexus guarda o termo como "Oversized - Zeus" + G
+ * (30/11: comparando o nome inteiro a linha marcada ficava sem ✓ e a operadora marcava de novo).
+ * Termo antigo gravado com o sufixo cai na mesma chave.
+ */
+export const chaveProdutoGlobal = (nome: string, tamanho?: string | null): string =>
+  produtoDe(nome, tamanho ?? null).trim().toLowerCase();
 
 export const selDeTermos = (termos: ExclusaoGlobal[]): SelGlobal[] =>
   termos.map((t) => ({ produto: t.produto ?? t.termo, tamanho: t.tamanho ?? null, ...(t.nivel ? { nivel: t.nivel } : null) }));

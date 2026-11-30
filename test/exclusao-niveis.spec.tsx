@@ -154,7 +154,7 @@ describe("tela", () => {
     render(<PickingFiltersModal {...props} />);
     await waitFor(() => expect(screen.getByText("Em todas as estações")).toBeTruthy());
     expect(screen.queryByTestId("nivel-novo")).toBeNull();
-    expect(screen.getByText(/até a reposição atender ou até o fim do dia/)).toBeTruthy();
+    expect(screen.getByText(/até a reposição atender ou alguém tirar/)).toBeTruthy();
     fireEvent.click(screen.getByText("Camiseta Zeus"));
     fireEvent.click(screen.getByRole("button", { name: "Aplicar filtros" }));
     await waitFor(() => expect(adicionarExclusaoGlobal).toHaveBeenCalledWith("Camiseta Zeus", "M", "bancada"));
