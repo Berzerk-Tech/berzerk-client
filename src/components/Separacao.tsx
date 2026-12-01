@@ -47,6 +47,7 @@ import {
   type Order,
   type QueueCounts,
 } from "../services/orders";
+import { descricaoMesaDesconectada } from "../lib/leitorNativo";
 
 type Props = { onBack: () => void };
 
@@ -511,7 +512,7 @@ export function Separacao({ onBack }: Props) {
 
       {!rfid.connected && (
         <div style={mesaDownBanner}>
-          Mesa RFID desconectada ({rfid.host}). Configure/ligue a mesa antes de começar.{" "}
+          {descricaoMesaDesconectada(rfid.host, rfid.lastError)}. Configure/ligue a mesa antes de começar.{" "}
           <button style={inlineReconnect} onClick={() => void rfid.reconnect()}>
             tentar agora
           </button>

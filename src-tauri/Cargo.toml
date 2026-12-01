@@ -1,6 +1,6 @@
 [package]
 name = "berzerk-client"
-version = "0.10.9"
+version = "0.10.10"
 description = "Berzerk Client — estação industrial de etiquetagem e expedição"
 authors = ["Berzerk Tech"]
 edition = "2021"
@@ -31,6 +31,8 @@ reqwest = { version = "0.13", default-features = false, features = ["native-tls"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serialport = "4"
+# Mesa RFID (Cykeo CKD1L) por USB HID, direto do Client (leitor_nativo.rs).
+hidapi = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
 urlencoding = "2"
 # Decodifica os PDFs/PNGs (base64) que o front manda pra impressão silenciosa.

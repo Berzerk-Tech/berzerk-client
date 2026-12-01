@@ -14,6 +14,7 @@
 //   GET /ItagRFIDMonitor/RetornaStatus                         — parado/iniciado
 //   GET /ItagRFIDMonitor/RetornaTime                           — tempo de leitura
 
+use crate::leitor_nativo;
 use reqwest::Client;
 use serde::Serialize;
 use std::time::Duration;
@@ -45,9 +46,44 @@ fn resolve_host(host: Option<String>) -> String {
     host.unwrap_or_else(|| DEFAULT_HOST.to_string())
 }
 
+/// Host `nativo…` = o Client fala direto com a mesa (leitor_nativo.rs), sem
+/// iTAG Monitor. Qualquer outro host solta a mesa, pra o Monitor poder abrir.
+fn nativo(host: &str) -> Option<leitor_nativo::Alvo> {
+    let alvo = leitor_nativo::alvo_do_host(host);
+    match &alvo {
+        Some(a) => leitor_nativo::usar(a.clone()),
+        None => leitor_nativo::liberar(),
+    }
+    alvo
+}
+
+/// As chamadas do leitor nativo esperam a mesa (até poucos segundos): fora da
+/// thread do runtime.
+async fn bloqueante<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn itag_ping(host: Option<String>) -> ConnectionStatus {
     let h = resolve_host(host);
+    if nativo(&h).is_some() {
+        return match bloqueante(|| leitor_nativo::esperar_conexao(3000)).await {
+            Ok(transporte) => ConnectionStatus {
+                ok: true,
+                host: h,
+                message: Some(format!("mesa conectada ({transporte})")),
+            },
+            Err(e) => ConnectionStatus {
+                ok: false,
+                host: h,
+                message: Some(e),
+            },
+        };
+    }
     // RetornaStatus: healthcheck sem efeito colateral (não toca a lista de tags
     // nem dispara o overlay "Aguarde!" do iTAG — esse só aparece no `iniciar`).
     let url = format!("{}/ItagRFIDMonitor/RetornaStatus", h);
@@ -84,6 +120,9 @@ pub async fn itag_ping(host: Option<String>) -> ConnectionStatus {
 #[tauri::command]
 pub async fn itag_send_command(comando: String, host: Option<String>) -> Result<(), String> {
     let h = resolve_host(host);
+    if nativo(&h).is_some() {
+        return bloqueante(move || leitor_nativo::comando(&comando)).await;
+    }
     let url = format!("{}/ItagRFIDMonitor/CarregaComando?comando={}", h, comando);
     let client = build_client().map_err(|e| e.to_string())?;
     client
@@ -97,6 +136,13 @@ pub async fn itag_send_command(comando: String, host: Option<String>) -> Result<
 #[tauri::command]
 pub async fn itag_poll_tags(host: Option<String>) -> Result<PollResult, String> {
     let h = resolve_host(host);
+    if nativo(&h).is_some() {
+        let tags = leitor_nativo::tags()?;
+        return Ok(PollResult {
+            tags,
+            raw_preview: String::new(),
+        });
+    }
     let url = format!("{}/ItagRFIDMonitor/RetornaTag", h);
     let client = build_client().map_err(|e| e.to_string())?;
     let resp = client
@@ -122,6 +168,9 @@ pub async fn itag_poll_tags(host: Option<String>) -> Result<PollResult, String> 
 /// removidas (o iTAG Monitor só acumula, não tem "diff").
 #[tauri::command]
 pub async fn itag_reinventory(host: Option<String>) -> Result<(), String> {
+    if nativo(&resolve_host(host.clone())).is_some() {
+        return bloqueante(leitor_nativo::reinventario).await;
+    }
     itag_send_command("parar".to_string(), host.clone()).await?;
     // pequena pausa pra iTAG processar o stop
     tokio::time::sleep(Duration::from_millis(150)).await;

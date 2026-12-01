@@ -122,6 +122,7 @@ import {
   type LiberacaoSupervisor,
   type OrderItem,
 } from "../services/orders";
+import { descricaoMesaDesconectada } from "../lib/leitorNativo";
 
 type Props = { onBack: () => void };
 
@@ -1870,7 +1871,7 @@ export function Expedicao({ onBack }: Props) {
       {simulacao && <div style={mockBanner}>SIMULAÇÃO — pedidos fictícios (sem servidor). Desligue em Configurações → Expedição pra usar dados reais.</div>}
       {!rfid.connected && (
         <div style={warnBanner}>
-          Mesa RFID desconectada ({rfid.host}). A leitura volta sozinha ao reconectar.{" "}
+          {descricaoMesaDesconectada(rfid.host, rfid.lastError)}. A leitura volta sozinha ao reconectar.{" "}
           <button style={inlineBtn} onClick={() => void rfid.reconnect()}>tentar agora</button>
         </div>
       )}

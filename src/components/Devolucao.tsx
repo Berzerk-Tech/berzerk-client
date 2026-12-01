@@ -47,6 +47,7 @@ import {
   epcCurto,
   hora,
 } from "./DevolucaoShared";
+import { descricaoMesaDesconectada } from "../lib/leitorNativo";
 
 type Props = { onBack: () => void };
 
@@ -528,7 +529,7 @@ export function Devolucao({ onBack }: Props) {
           )}
           {!mesaOk && (
             <div style={warnBanner}>
-              Mesa RFID desconectada ({rfid.host}). A leitura volta sozinha ao reconectar.{" "}
+              {descricaoMesaDesconectada(rfid.host, rfid.lastError)}. A leitura volta sozinha ao reconectar.{" "}
               <button style={inlineBtn} onClick={() => void rfid.reconnect()}>
                 tentar agora
               </button>

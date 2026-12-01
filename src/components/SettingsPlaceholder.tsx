@@ -45,6 +45,16 @@ import { listPrinters, printEngineStatus, type PrintEngineStatus, type PrintOutc
 import { getLabelPrinter, setLabelPrinter } from "../services/printerConfig";
 import { imprimirTeste } from "../lib/testPrint";
 import { invoke } from "@tauri-apps/api/core";
+import {
+  tipoDoLeitor,
+  portaDoLeitor,
+  hostDoLeitor,
+  rotuloDoLeitor,
+  statusLeitorNativo,
+  definirPotenciaLeitor,
+  type TipoLeitor,
+  type StatusLeitor,
+} from "../lib/leitorNativo";
 
 type Props = { onBack: () => void };
 
@@ -429,9 +439,21 @@ function ReaderCard({
 }) {
   const [draft, setDraft] = useState(reader);
   const dirty = JSON.stringify(draft) !== JSON.stringify(reader);
+  const tipo = tipoDoLeitor(draft.itagHost);
+  // Última URL de monitor do draft, pra não perdê-la ao alternar com o nativo.
+  const [urlMonitor, setUrlMonitor] = useState(
+    tipoDoLeitor(reader.itagHost) === "monitor" ? reader.itagHost : "",
+  );
 
   // Atualiza o draft quando os defaults externos mudam (Salvar reseta)
   useEffect(() => { setDraft(reader); }, [reader]);
+
+  const trocarTipo = (novo: TipoLeitor) => {
+    if (novo === tipo) return;
+    if (tipo === "monitor") setUrlMonitor(draft.itagHost);
+    const porta = novo === "nativo-serial" ? portaDoLeitor(reader.itagHost) : null;
+    setDraft({ ...draft, itagHost: hostDoLeitor(novo, porta, urlMonitor) });
+  };
 
   return (
     <div style={configCard}>
@@ -465,20 +487,56 @@ function ReaderCard({
 
       {draft.mode === "itag-rest" && (
         <>
-          <Field
-            label="URL do iTAG Monitor"
-            hint="Serviço WCF REST do iTAG Monitor (porta 9093 — 'Serviço WCF REST está Online' na tela do Monitor)"
-          >
-            <input
+          <Field label="Leitor da mesa" hint="Como o Client fala com a mesa RFID">
+            <select
               style={input}
               className="berzerk-input"
-              value={draft.itagHost}
-              onChange={(e) => setDraft({ ...draft, itagHost: e.target.value })}
-              placeholder="http://localhost:9093"
-              spellCheck={false}
-            />
+              value={tipo}
+              onChange={(e) => trocarTipo(e.target.value as TipoLeitor)}
+            >
+              <option value="nativo-usb">Direto pelo Berzerk Client (USB)</option>
+              <option value="nativo-serial">Direto pelo Berzerk Client (porta serial)</option>
+              <option value="monitor">iTAG Monitor ou conector (programa à parte)</option>
+            </select>
           </Field>
-          <RestReadTest host={draft.itagHost} />
+
+          {tipo === "monitor" && (
+            <Field
+              label="URL do iTAG Monitor"
+              hint="Serviço WCF REST do iTAG Monitor (porta 9093 — 'Serviço WCF REST está Online' na tela do Monitor)"
+            >
+              <input
+                style={input}
+                className="berzerk-input"
+                value={draft.itagHost}
+                onChange={(e) => setDraft({ ...draft, itagHost: e.target.value })}
+                placeholder="http://localhost:9093"
+                spellCheck={false}
+              />
+            </Field>
+          )}
+          {tipo === "nativo-serial" && (
+            <PortaSerialField
+              porta={portaDoLeitor(draft.itagHost) ?? ""}
+              onChange={(p) => setDraft({ ...draft, itagHost: hostDoLeitor("nativo-serial", p) })}
+            />
+          )}
+          {tipo === "nativo-usb" && (
+            <div style={portError}>
+              O Client fala direto com a mesa. Feche o iTAG Monitor e o conector nesta máquina: só um
+              programa pode usar a mesa por vez.
+            </div>
+          )}
+          {tipo !== "monitor" && (
+            <MesaNativaBloco rotulo={rotuloDoLeitor(draft.itagHost)} salvo={!dirty} />
+          )}
+          {/* O teste usa o leitor SALVO: com outro leitor no rascunho, o ping da tela (leitor salvo) e o
+              teste (rascunho) disputariam a mesa. */}
+          {tipoDoLeitor(draft.itagHost) !== tipoDoLeitor(reader.itagHost) ? (
+            <small>Salve para testar a leitura com este leitor.</small>
+          ) : (
+            <RestReadTest host={draft.itagHost} />
+          )}
         </>
       )}
 
@@ -520,13 +578,153 @@ function ReaderCard({
   );
 }
 
+// === Leitor nativo ===
+
+function PortaSerialField({ porta, onChange }: { porta: string; onChange: (p: string) => void }) {
+  const [portas, setPortas] = useState<SerialPortInfo[]>([]);
+  const [carregando, setCarregando] = useState(false);
+  const [erro, setErro] = useState<string | null>(null);
+
+  const atualizar = async () => {
+    setCarregando(true);
+    setErro(null);
+    try {
+      setPortas(await listSerialPorts());
+    } catch (e) {
+      setErro(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCarregando(false);
+    }
+  };
+  useEffect(() => { void atualizar(); }, []);
+
+  const naLista = portas.some((p) => p.name === porta);
+  return (
+    <Field label="Porta serial" hint="Porta COM onde a mesa está ligada (115200)">
+      <div style={{ display: "flex", gap: 8 }}>
+        <select
+          style={{ ...input, flex: 1 }}
+          className="berzerk-input"
+          value={porta}
+          onChange={(e) => onChange(e.target.value)}
+        >
+          <option value="">Selecione a porta…</option>
+          {porta && !naLista && <option value={porta}>{porta} (não encontrada)</option>}
+          {portas.map((p) => (
+            <option key={p.name} value={p.name}>
+              {describePort(p)}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          style={btnGhost}
+          className="berzerk-btn-ghost"
+          onClick={() => void atualizar()}
+          disabled={carregando}
+        >
+          {carregando ? "Procurando…" : "↻ Atualizar"}
+        </button>
+      </div>
+      {erro && <div style={portError}>{erro}</div>}
+    </Field>
+  );
+}
+
+function MesaNativaBloco({ rotulo, salvo }: { rotulo: string; salvo: boolean }) {
+  const [status, setStatus] = useState<StatusLeitor | null>(null);
+  const [falha, setFalha] = useState<string | null>(null);
+  const [dbm, setDbm] = useState<number | null>(null);
+  const [aplicando, setAplicando] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; texto: string } | null>(null);
+
+  useEffect(() => {
+    let vivo = true;
+    const consultar = async () => {
+      try {
+        const st = await statusLeitorNativo();
+        if (!vivo) return;
+        setStatus(st);
+        setFalha(null);
+        setDbm((atual) => atual ?? st.potencia);
+      } catch (e) {
+        if (vivo) setFalha(e instanceof Error ? e.message : String(e));
+      }
+    };
+    void consultar();
+    const id = window.setInterval(() => void consultar(), 2000);
+    return () => {
+      vivo = false;
+      window.clearInterval(id);
+    };
+  }, []);
+
+  const aplicar = async () => {
+    if (dbm === null) return;
+    setAplicando(true);
+    setMsg(null);
+    try {
+      const aplicado = await definirPotenciaLeitor(dbm);
+      setDbm(aplicado);
+      setMsg({ ok: true, texto: `Potência aplicada: ${aplicado} dBm` });
+    } catch (e) {
+      setMsg({ ok: false, texto: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setAplicando(false);
+    }
+  };
+
+  const pode = salvo && status?.conectado && status.potencia !== null && dbm !== null;
+  return (
+    <Field label="Mesa" hint={salvo ? undefined : "Salve para aplicar"}>
+      <div style={portError}>
+        {falha
+          ? `Sem resposta do leitor: ${falha}`
+          : !status
+            ? "Consultando…"
+            : !salvo
+              ? "Salve para aplicar"
+              : status.conectado
+                ? `Conectada (${rotulo})${status.lendo ? ` · ${status.etiquetas} etiquetas lidas` : ""}`
+                : `Desconectada${status.erro ? `: ${status.erro}` : ""}`}
+      </div>
+      {pode && status && dbm !== null && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
+          <label style={radioLabel}>Potência: {dbm} dBm</label>
+          <input
+            type="range"
+            min={status.potenciaMin ?? 1}
+            max={status.potenciaMax ?? 33}
+            step={1}
+            value={dbm}
+            onChange={(e) => setDbm(Number(e.target.value))}
+          />
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <button
+              type="button"
+              style={btnGhost}
+              className="berzerk-btn-ghost"
+              disabled={aplicando}
+              onClick={() => void aplicar()}
+            >
+              {aplicando ? "Aplicando…" : "Aplicar"}
+            </button>
+            <span style={radioDesc}>A mesa guarda a potência.</span>
+          </div>
+          {msg && <div style={msg.ok ? radioDesc : portError}>{msg.texto}</div>}
+        </div>
+      )}
+    </Field>
+  );
+}
+
 // === REST Read Test — comanda o WCF REST do iTAG e mostra TUDO que chega ===
 
 /**
  * Sessão de teste de 15s pelo WCF REST (porta 9093): `limparLeitura` + `iniciar`
  * uma vez, poll de `RetornaTag` a cada 700ms, `parar` no fim. Mostra o corpo
  * CRU de cada resposta + cada EPC resolvido pela MESMA cadeia da produção
- * (nuvem da iTAG → inventário nexus → decode SGTIN local).
+ * (nexus → decode SGTIN local).
  */
 function RestReadTest({ host }: { host: string }) {
   const rfid = useRfid();
