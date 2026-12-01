@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { faltaDoItem, itensEmFalta, pedidoTemFalta } from "../src/lib/faltaNoGalpao";
+import { faltaDoItem, itensEmFalta, pedidoTemFalta, pedidosMistosSemFalta, termosDaSelecao } from "../src/lib/faltaNoGalpao";
+import type { PecaMisto, PedidoMisto } from "../src/lib/mistos";
 import type { ExclusaoGlobal } from "../src/services/exclusoesGlobais";
 import type { Order } from "../src/services/orders";
 
@@ -63,5 +64,38 @@ describe("pedido", () => {
     expect(itensEmFalta(order, t).map((x) => x.item.id)).toEqual(["1"]);
     expect(pedidoTemFalta(order, [])).toBe(false);
     expect(pedidoTemFalta(order, null)).toBe(false);
+  });
+});
+
+// 01/12: a operadora marcava "Faltou" (sempre com tamanho) e a peça seguia na lista do Filtro Mistos.
+describe("pedidosMistosSemFalta", () => {
+  const peca = (nome: string, tamanho: string): PecaMisto => ({ produto: nome.replace(/ - [^-]+$/, ""), nome, tamanho, quantidade: 1, imagemUrl: null, ean: null });
+  const ped = (id: string, dele: PecaMisto[], fora: PecaMisto[]): PedidoMisto => ({ id, numero: id, dataEmissao: null, pred: "M", dele, fora, noLote: false });
+  const peds = [
+    ped("a", [peca("Oversized - Hera - M", "M")], [peca("Oversized - Zeus - G", "G")]),
+    ped("b", [peca("Oversized - Hera - M", "M")], [peca("Oversized - Zeus - GG", "GG")]),
+    ped("c", [peca("Oversized - Zeus - M", "M")], [peca("Oversized - Apolo - P", "P")]),
+  ];
+  const ids = (l: PedidoMisto[]) => l.map((p) => p.id);
+
+  it("sem termo devolve a lista como veio", () => {
+    expect(pedidosMistosSemFalta(peds, null)).toBe(peds);
+    expect(pedidosMistosSemFalta(peds, [])).toBe(peds);
+  });
+  it("falta com tamanho tira só o pedido que tem a peça naquele tamanho", () => {
+    const t = termosDaSelecao([{ produto: "Oversized - Zeus", tamanho: "G" }]);
+    expect(ids(pedidosMistosSemFalta(peds, t))).toEqual(["b", "c"]);
+  });
+  it("a peça em falta pode ser a do tamanho da fila", () => {
+    const t = termosDaSelecao([{ produto: "Oversized - Zeus", tamanho: "M" }]);
+    expect(ids(pedidosMistosSemFalta(peds, t))).toEqual(["a", "b"]);
+  });
+  it("falta de todos os tamanhos tira todo pedido com o produto", () => {
+    const t = termosDaSelecao([{ produto: "Oversized - Zeus", tamanho: null }]);
+    expect(pedidosMistosSemFalta(peds, t)).toEqual([]);
+  });
+  it("termo da lista do galpão (com nível) casa igual", () => {
+    const t = [termo({ produto: "Oversized - Apolo", tamanho: "P", nivel: "fabrica" })];
+    expect(ids(pedidosMistosSemFalta(peds, t))).toEqual(["a", "b"]);
   });
 });

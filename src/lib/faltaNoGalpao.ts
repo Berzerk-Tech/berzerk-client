@@ -10,7 +10,7 @@
 import type { ExclusaoGlobal } from "../services/exclusoesGlobais";
 import type { Order, OrderItem } from "../services/orders";
 import { canonicalizeTamanho, itemSize } from "./itemParecido";
-import { produtoDe } from "./mistos";
+import { produtoDe, type PedidoMisto } from "./mistos";
 
 type ItemMinimo = Pick<OrderItem, "nome" | "tamanho"> & Partial<OrderItem>;
 
@@ -175,4 +175,25 @@ export function tamanhoEmFalta(
   termos: ExclusaoGlobal[] | null | undefined,
 ): ExclusaoGlobal | null {
   return faltaDoItem({ nome: `${produto} - ${tamanho}`, tamanho }, termos);
+}
+
+/** Termo mínimo pra casar: o que a lista do galpão guarda e o que a tela ainda não salvou têm isto em comum. */
+export type TermoDeFalta = { produto: string; tamanho: string | null };
+
+/** Seleção da tela (ainda não salva) no formato que `faltaDoItem` casa. Guarde o resultado: o cache é por objeto. */
+export function termosDaSelecao(sel: readonly TermoDeFalta[]): ExclusaoGlobal[] {
+  return sel.map((x) => ({ id: "", termo: x.produto, produto: x.produto, tamanho: x.tamanho, criadoPor: null, criadoEm: null }));
+}
+
+/**
+ * Tira da lista de mistos o pedido com alguma peça (do tamanho da fila ou de
+ * fora) em falta no galpão, casando nome E tamanho como o servidor faz no
+ * claim. O filtro por nome (`pedidosMistosNosFiltros`) só conhece exclusão de
+ * todos os tamanhos; como toda marcação "Faltou" leva tamanho, sem isto a peça
+ * excluída continuava na lista e o quadro prometia pedido que o servidor não
+ * entrega (01/12).
+ */
+export function pedidosMistosSemFalta(pedidos: PedidoMisto[], termos: ExclusaoGlobal[] | null | undefined): PedidoMisto[] {
+  if (!termos || termos.length === 0) return pedidos;
+  return pedidos.filter((p) => ![...p.dele, ...p.fora].some((peca) => faltaDoItem(peca, termos)));
 }

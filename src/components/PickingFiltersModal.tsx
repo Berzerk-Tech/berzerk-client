@@ -90,7 +90,7 @@ import { SeloVariante } from "./SeloVariante";
 import { MenuPopover } from "./MenuPopover";
 import { nomeDaOperadora } from "./OperatorChip";
 import { getOperadorEmail, getOperadorNome } from "../lib/operador";
-import { tamanhoEmFalta } from "../lib/faltaNoGalpao";
+import { pedidosMistosSemFalta, tamanhoEmFalta, termosDaSelecao } from "../lib/faltaNoGalpao";
 
 // v1 era uma chave ÚNICA e GLOBAL — o filtro escolhido na fila "Único M"
 // continuava ativo ao entrar em "Misto XG", recortando o lote sem a
@@ -728,9 +728,14 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, onSalvand
     ],
     [comGlobal, modoGlobalEfetivo, globalSel, globalBase, exclude],
   );
+  // A do galpão com tamanho casa nome + tamanho, como o servidor: a peça marcada "Faltou" some da lista.
+  const faltaAtiva = useMemo(
+    () => termosDaSelecao(comGlobal ? (modoGlobalEfetivo ? globalSel : globalBase) : []),
+    [comGlobal, modoGlobalEfetivo, globalSel, globalBase],
+  );
   const pedidosM = useMemo(
-    () => pedidosMistosNosFiltros(pedidosMTodos, exclusaoAtiva, include),
-    [pedidosMTodos, exclusaoAtiva, include],
+    () => pedidosMistosSemFalta(pedidosMistosNosFiltros(pedidosMTodos, exclusaoAtiva, include), faltaAtiva),
+    [pedidosMTodos, exclusaoAtiva, include, faltaAtiva],
   );
   const mistosForaPorFiltro = pedidosMTodos.length - pedidosM.length;
   const ranking = useMemo(() => rankingMistos(pedidosM), [pedidosM]);
