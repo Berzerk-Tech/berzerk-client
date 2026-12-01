@@ -126,6 +126,7 @@ import {
   type SeparationMode,
 } from "../services/orders";
 import { getListas, recuperarLista, type ListaResumo } from "../services/listas";
+import { descricaoMesaDesconectada } from "../lib/leitorNativo";
 
 const SHADOW = import.meta.env.VITE_SEPARACAO_SHADOW === "true";
 
@@ -2480,7 +2481,7 @@ export function SeparacaoRunner({
       )}
       {!rfid.connected && (
         <div style={mesaDownBanner}>
-          Mesa RFID desconectada ({rfid.host}). A leitura volta sozinha ao reconectar.{" "}
+          {descricaoMesaDesconectada(rfid.host, rfid.lastError)}. A leitura volta sozinha ao reconectar.{" "}
           <button style={inlineReconnect} onClick={() => void rfid.reconnect()}>
             tentar agora
           </button>

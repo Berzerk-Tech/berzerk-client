@@ -1,7 +1,9 @@
 mod dispositivo;
 mod gpu_prefs;
+mod gx_protocolo;
 mod itag_client;
 mod itag_iprint;
+mod leitor_nativo;
 mod oauth_loopback;
 mod printing;
 mod rfid_usb;
@@ -73,6 +75,8 @@ pub fn run() {
             itag_client::itag_send_command,
             itag_client::itag_poll_tags,
             itag_client::itag_reinventory,
+            leitor_nativo::leitor_nativo_status,
+            leitor_nativo::leitor_nativo_definir_potencia,
             itag_iprint::itag_iprint_ping,
             itag_iprint::itag_iprint_gerar_rfid,
             itag_iprint::itag_iprint_query_inventory,

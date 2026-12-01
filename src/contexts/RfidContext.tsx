@@ -28,7 +28,6 @@ import { touchActivity } from "../lib/idleSession";
 import { sessaoRostoBloqueada } from "../lib/sessaoRosto";
 import {
   clearBuffer,
-  lookupEpcDetails,
   pingItag,
   pollItagTags,
   startReading,
@@ -38,28 +37,23 @@ import { decodeSgtin96 } from "../lib/sgtin";
 import { epcLookup, fonteConfiavel, type EpcLookupItem } from "../services/orders";
 
 const EPC_CACHE_KEY = "berzerk_epc_resolve_cache_v2";
-/** Resposta do nexus vinda do INVENTÁRIO (`fonte: "nexus"`) vale por pouco
- *  tempo e só em memória: pode estar com o tamanho trocado (14/09/2026).
- *  Vencido o prazo, a próxima leitura tenta de novo — senão uma resposta
- *  errada ficava fixa na estação pra sempre. A resposta pelo ESPELHO da iTAG
- *  (`itag_espelho`, nexus ≥ 26/10) é a etiqueta impressa e vai pro cache
- *  persistente, como a nuvem. */
-const NEXUS_TTL_MS = 5 * 60 * 1000;
+/** Resposta do nexus vinda do INVENTÁRIO (`fonte: "nexus"`) é provisória e só
+ *  em memória: pode estar com o tamanho trocado (14/09/2026). Ela vale até a
+ *  repergunta, que segue `proximaConsultaEm` (o servidor busca o EPC na iTAG
+ *  e a resposta seguinte já vem do espelho). A resposta pelo ESPELHO da iTAG
+ *  (`itag_espelho`) é a etiqueta impressa e vai pro cache persistente. */
 const EPC_CACHE_MAX = 5000;
-/** Depois de quanto tempo um EPC que a nuvem iTAG disse NÃO EXISTIR pode ser
- *  consultado lá de novo. Só vale pra "não existe" — nuvem fora/estourada não
- *  entra em backoff nenhum: a próxima leitura (ou R) tenta de novo. */
-const UNRESOLVED_RETRY_MS = 5 * 60 * 1000;
-/** Teto da chamada à nuvem iTAG dentro de `resolveEpcs`. Era 8 s até 0.9.39 e
- *  o Rust consultava em lotes de 8 sequenciais: mesa com muitas peças estourava
- *  e TUDO caía no fallback do nexus (inventário com tamanho trocado). Agora o
- *  Rust consulta tudo em paralelo com 4 s por chamada (berzerk primeiro,
- *  0.9.55); o teto aqui é só o
- *  guarda-chuva. Passou disso, segue com o que tem (fallback provisório). */
-const RESOLVE_TIMEOUT_MS = 20000;
-/** Teto da chamada ao `/separacao/epc-lookup` (nexus) — desde 0.9.57 é a
- *  PRIMEIRA consulta (~10 ms em prod), antes da nuvem da iTAG. */
+/** Teto da chamada ao `/separacao/epc-lookup` (nexus). */
 const NEXUS_TIMEOUT_MS = 8000;
+/** Janela de repergunta ao Nexus por EPC sem resposta confiável: 20 s, 40 s,
+ *  80 s e, daí em diante, a cada 5 min. `tentativas` = quantas vezes já
+ *  perguntou sem resposta confiável (>= 1). Pura. */
+export function proximaConsultaEm(tentativas: number, agoraMs: number): number {
+  const janelas = [20_000, 40_000, 80_000];
+  const n = Math.max(1, Math.floor(tentativas));
+  return agoraMs + (n <= janelas.length ? janelas[n - 1] : 5 * 60_000);
+}
+
 function comTimeout<T>(p: Promise<T>, ms: number, rotulo: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const id = window.setTimeout(() => reject(new Error(`${rotulo}: sem resposta em ${ms / 1000}s`)), ms);
@@ -197,13 +191,12 @@ export function RfidProvider({ children }: { children: ReactNode }) {
   const [host, setHost] = useState(() => getDeviceConfig().reader.itagHost);
   const [lastError, setLastError] = useState<string | null>(null);
   const cacheRef = useRef<Map<string, EpcLookupItem>>(loadEpcCache());
-  /** EPCs que falharam na consulta → quando falharam. Com TTL: depois de
-   *  UNRESOLVED_RETRY_MS a gente tenta de novo (peça pode ter sido cadastrada
-   *  no nexus depois da primeira leitura — antes ficava "não identificada"
-   *  até reiniciar o app). */
-  const unresolvedRef = useRef<Map<string, number>>(new Map());
-  /** Resoluções vindas do nexus — só memória, com TTL (`NEXUS_TTL_MS`). */
-  const nexusRef = useRef<Map<string, { item: EpcLookupItem; em: number }>>(new Map());
+  /** Repergunta ao Nexus por EPC que ele ainda não resolveu de forma confiável:
+   *  quantas vezes já perguntou e quando pode perguntar de novo. Zera quando
+   *  vier confiável. */
+  const repergunta = useRef<Map<string, { tentativas: number; proxima: number }>>(new Map());
+  /** Resoluções provisórias vindas do nexus — só memória. */
+  const nexusRef = useRef<Map<string, EpcLookupItem>>(new Map());
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   /** Persistência com debounce: serializar o cache inteiro (até 5000 entradas)
@@ -488,8 +481,7 @@ export function RfidProvider({ children }: { children: ReactNode }) {
       const norm = Array.from(new Set(epcs.map((e) => e.trim().toUpperCase()).filter(Boolean)));
       const result = new Map<string, EpcLookupItem>();
       const agora = Date.now();
-      let misses: string[] = [];
-      const fallbackOnly: string[] = [];
+      const pendentesIniciais: string[] = [];
       for (const e of norm) {
         if (/^\d{13}$/.test(e)) {
           result.set(e, { epc: e, ean13: e, sku: null, size: null, batchCode: null });
@@ -500,22 +492,12 @@ export function RfidProvider({ children }: { children: ReactNode }) {
           result.set(e, cached);
           continue;
         }
-        // Sem resposta da NUVEM em cache: vai consultá-la (de novo, se a última
-        // vez foi fallback do nexus/SGTIN — esses são provisórios e é
-        // justamente no R da operadora que a nuvem ganha a 2ª chance). A única
-        // exceção é a nuvem ter dito que o EPC NÃO EXISTE há menos de 5 min.
-        const naoExisteEm = unresolvedRef.current.get(e);
-        if (naoExisteEm !== undefined && agora - naoExisteEm < UNRESOLVED_RETRY_MS) {
-          fallbackOnly.push(e);
-        } else {
-          unresolvedRef.current.delete(e);
-          misses.push(e);
-        }
+        pendentesIniciais.push(e);
       }
 
       let touchedCache = false;
-      // Só a verdade da etiqueta (nuvem iTAG ou o espelho dela no nexus) entra
-      // no cache persistente.
+      // Só a verdade da etiqueta (espelho da iTAG no nexus) entra no cache
+      // persistente.
       const commit = (item: EpcLookupItem) => {
         const key = item.epc.toUpperCase();
         cacheRef.current.set(key, item);
@@ -523,15 +505,14 @@ export function RfidProvider({ children }: { children: ReactNode }) {
         touchedCache = true;
       };
 
-      // 1) NEXUS primeiro (0.9.57): uma chamada, ~10 ms, zero dependência da
-      // nuvem da iTAG no caminho feliz. `itag_espelho` resolve de vez;
-      // `nexus` (inventário) fica guardado como provisório pro passo 3. Em
-      // 26/10 a nuvem travou e cada peça esperava 8 s à toa antes de cair
-      // aqui com o tamanho do inventário — agora o espelho é quem responde.
-      const pendentesIniciais = [...misses, ...fallbackOnly];
+      // 1) NEXUS: uma chamada. `itag_espelho` resolve de vez; `nexus`
+      // (inventário) fica guardado como provisório. EPC que o espelho não tem
+      // o Nexus consulta na iTAG dentro do próprio lookup (nexus #780, até 4 s) e
+      // já responde confiável; o que não deu tempo fica na fila de lá, por isso
+      // reperguntamos (20 s, 40 s, 80 s, depois 5 min), sem consultar a nuvem daqui.
       const semNexus = pendentesIniciais.filter((e) => {
-        const doNexus = nexusRef.current.get(e);
-        return !(doNexus && agora - doNexus.em < NEXUS_TTL_MS);
+        const r = repergunta.current.get(e);
+        return !r || agora >= r.proxima;
       });
       if (semNexus.length > 0) {
         try {
@@ -540,56 +521,31 @@ export function RfidProvider({ children }: { children: ReactNode }) {
             const key = item.epc.toUpperCase();
             if (fonteConfiavel(item.fonte)) {
               commit({ ...item, epc: key });
-              unresolvedRef.current.delete(key);
+              repergunta.current.delete(key);
+              nexusRef.current.delete(key);
               continue;
             }
             if (nexusRef.current.size > EPC_CACHE_MAX) nexusRef.current.clear();
-            nexusRef.current.set(key, { item: { ...item, epc: key, fonte: "nexus" }, em: agora });
+            nexusRef.current.set(key, { ...item, epc: key, fonte: "nexus" });
+          }
+          // Sem resposta confiável (provisório ou não devolvido): agenda a repergunta.
+          for (const e of semNexus) {
+            if (result.has(e)) continue;
+            if (repergunta.current.size > EPC_CACHE_MAX) repergunta.current.clear();
+            const tentativas = (repergunta.current.get(e)?.tentativas ?? 0) + 1;
+            repergunta.current.set(e, { tentativas, proxima: proximaConsultaEm(tentativas, agora) });
           }
         } catch (e) {
           setLastError(e instanceof Error ? e.message : String(e));
         }
-        misses = misses.filter((e) => !result.has(e));
       }
 
-      // 2) Nuvem da iTAG AO VIVO só pro que o espelho não conhece (etiqueta
-      // recém-impressa que o sync do espelho ainda não trouxe, ou nexus fora).
-      if (misses.length > 0) {
-        try {
-          const details = await comTimeout(lookupEpcDetails(misses), RESOLVE_TIMEOUT_MS, "nuvem iTAG");
-          for (const d of details) {
-            const key = d.epc.toUpperCase();
-            if (d.found && d.ean13) {
-              commit({
-                epc: key,
-                ean13: d.ean13,
-                sku: null,
-                size: d.tamanho,
-                batchCode: null,
-                name: d.nome,
-                fonte: "itag",
-              });
-            } else if (!d.found && d.fonte !== "erro") {
-              // A nuvem RESPONDEU que não conhece o EPC (nos dois ambientes):
-              // só aí entra em backoff. `fonte: "erro"` = algum ambiente não
-              // respondeu → sem backoff, a próxima leitura tenta de novo.
-              if (unresolvedRef.current.size > EPC_CACHE_MAX) unresolvedRef.current.clear();
-              unresolvedRef.current.set(key, agora);
-            }
-          }
-        } catch (e) {
-          setLastError(e instanceof Error ? e.message : String(e));
-        }
-        misses = misses.filter((e) => !result.has(e));
-      }
-
-      // 3) Fallback PROVISÓRIO (inventário do nexus guardado no passo 1, depois
-      // SGTIN) pra quem ninguém confiável resolveu. Nunca persiste e nunca
-      // bloqueia nova consulta.
+      // 2) Fallback PROVISÓRIO (inventário do nexus guardado no passo 1, depois
+      // SGTIN) pra quem ninguém confiável resolveu. Nunca persiste.
       const pendentes = pendentesIniciais.filter((e) => !result.has(e));
       for (const e of pendentes) {
         const doNexus = nexusRef.current.get(e);
-        if (doNexus && agora - doNexus.em < NEXUS_TTL_MS) result.set(e, doNexus.item);
+        if (doNexus) result.set(e, doNexus);
       }
 
       for (const e of pendentes) {
