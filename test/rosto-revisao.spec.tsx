@@ -108,7 +108,7 @@ const novaSessaoJson = (token: string, nome: string) => ({ ...sessao(token, nome
 beforeEach(async () => {
   reqs = [];
   respostas = {
-    "/auth/rosto/liveness": [{ status: 201, corpo: { sessionId: "sess-12345678", regiao: "us-east-1", credenciais: { accessKeyId: "a", secretAccessKey: "b", sessionToken: "c", expiraEm: "2099-01-01T00:00:00Z" } } }],
+    "/auth/rosto/liveness": [{ status: 201, corpo: { sessionId: "sess-12345678", regiao: "us-east-1", credenciais: { accessKeyId: "a", secretAccessKey: "b", sessionToken: "c", expiraEm: "2099-01-01T00:00:00Z" }, desafio: "movimento" } }],
   };
   vi.stubEnv("VITE_SEPARACAO_API_URL", "https://api.test/api");
   vi.stubGlobal(
