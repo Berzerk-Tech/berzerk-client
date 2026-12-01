@@ -25,6 +25,7 @@ import {
 } from "react";
 import { getDeviceConfig } from "../lib/devices";
 import { touchActivity } from "../lib/idleSession";
+import { sessaoRostoBloqueada } from "../lib/sessaoRosto";
 import {
   clearBuffer,
   lookupEpcDetails,
@@ -288,6 +289,14 @@ export function RfidProvider({ children }: { children: ReactNode }) {
           const poll = await runExclusive(() => pollItagTags(h));
           setConnected(true);
           setLastError(null);
+          // Sessão por rosto BLOQUEADA (ausência): leitura nenhuma pode agir sobre o pedido. Descarta e limpa
+          // o buffer do leitor, sem marcar nada como visto — o que seguir na mesa quando a pessoa voltar é
+          // relido e entra como novo, já com ela presente.
+          if (sessaoRostoBloqueada()) {
+            await runExclusive(() => clearBuffer(h)).catch(() => undefined);
+            pollDelayRef.current = POLL_MS;
+            return;
+          }
           // Dedupe: o iTAG devolve a MESMA tag mais de uma vez no mesmo poll
           // (duas antenas lendo a peça) — sem isso a tag entrava duas vezes em
           // `novos`, a 1ª contava e a 2ª virava "unidade a MAIS" (Duda, 25/09).

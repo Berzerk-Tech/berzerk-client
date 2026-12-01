@@ -5,7 +5,7 @@ import {
   type ReactNode,
   type SVGProps,
 } from "react";
-import { sair } from "../lib/cognito";
+import { encerrarSessaoAtual } from "../lib/authRosto";
 import { getStoredTheme, setTheme, type Theme } from "../lib/theme";
 import { getDeviceConfig } from "../lib/devices";
 import { getMe, canOperateSeparacao } from "../services/orders";
@@ -159,15 +159,15 @@ export function HomeMenu({ email, onEnter }: Props) {
   );
 }
 
-/** Logout explícito: derruba a sessão local e a do Hosted UI. */
+/** Logout explícito: derruba a sessão local e a do Hosted UI (Google) ou a sessão por rosto. */
 async function encerrarSessao(): Promise<void> {
-  await sair();
+  await encerrarSessaoAtual();
 }
 
 function firstName(email: string): string {
   // leonardo.flores@berzerk.com.br → Leonardo
   const local = email.split("@")[0] ?? email;
-  const first = local.split(".")[0] ?? local;
+  const first = local.split(/[.\s]/)[0] || local;
   return first.charAt(0).toUpperCase() + first.slice(1).toLowerCase();
 }
 

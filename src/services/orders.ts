@@ -3,6 +3,8 @@
 
 import { ApiError, apiRequest } from "../lib/api";
 import { TAMANHOS_MISTOS } from "../lib/mistos";
+import { registrarIdentidadeDoMe } from "../lib/operador";
+import { getSessaoRostoSync } from "../lib/sessaoRosto";
 
 export type OrderStatus =
   | "received"
@@ -192,6 +194,15 @@ export type Me = {
    * cadastro do usuário. Ausente (nexus antigo) = escondida.
    */
   unicosImpressaoManual?: boolean;
+  /**
+   * Presente quando a sessão é por rosto (`bzr_…`): tipo do dispositivo, até quando a elevação a
+   * administrador vale (`elevadaAte`, ISO) e a origem (rosto ou liberação de supervisor).
+   */
+  sessaoRosto?: {
+    tipoDispositivo: "coletor" | "bancada";
+    elevadaAte: string | null;
+    origem: "rosto" | "liberacao";
+  };
 };
 
 export type QueueCounts = {
@@ -319,7 +330,12 @@ export function getQueueCounts(filters?: QueueFilters, canal?: CanalSeparacao): 
 }
 
 export function getMe(): Promise<Me> {
-  return apiRequest<Me>("/separacao/me");
+  const tokenDaRequest = getSessaoRostoSync()?.token;
+  return apiRequest<Me>("/separacao/me").then((me) => {
+    // Sessão por rosto: o `actorId` daqui é o dono dos claims (ver `lib/operador.ts`).
+    registrarIdentidadeDoMe(me, tokenDaRequest);
+    return me;
+  });
 }
 
 /** Claim de UM pedido — desde a 0.9.0 só o caminho degradado do lote. */

@@ -1,0 +1,77 @@
+name: CI
+
+# Antes da tag de release nada compilava o Rust no Windows, e o código `cfg(windows)` (cofre de credenciais do
+# login por rosto) só era exercitado pelo `release.yml`. Aqui o PR já passa por build do front + testes (Linux)
+# e por `cargo check` no Windows. Sem segredos: nada daqui assina nem publica.
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  front:
+    name: Front (build + testes)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: latest
+
+      - name: Install JS deps
+        run: bun install --frozen-lockfile
+
+      # `tsc && vite build`: é o gate de tipos do repo (não há lint).
+      - name: Build
+        run: bun run build
+
+      - name: Testes
+        run: bun run test
+
+  rust-windows:
+    name: Rust no Windows (cargo check)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: latest
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: "./src-tauri -> target"
+          key: windows-latest-check
+
+      - name: Install JS deps
+        run: bun install --frozen-lockfile
+
+      # O `generate_context!` do Tauri lê `frontendDist` (`../dist`) em tempo de compilação: sem o build do
+      # front o `cargo check` falha. As `VITE_*` são públicas (domínio do Hosted UI e app client sem secret), as
+      # mesmas `vars` do release; o build passa sem elas, só sem login configurado.
+      - name: Build do front
+        run: bun run build
+        env:
+          VITE_COGNITO_DOMAIN: ${{ vars.VITE_COGNITO_DOMAIN }}
+          VITE_COGNITO_CLIENT_ID: ${{ vars.VITE_COGNITO_CLIENT_ID }}
+          VITE_COGNITO_REGION: ${{ vars.VITE_COGNITO_REGION }}
+
+      - name: cargo check
+        working-directory: src-tauri
+        run: cargo check --locked

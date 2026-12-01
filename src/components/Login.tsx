@@ -3,6 +3,13 @@ import { getVersion } from "@tauri-apps/api/app";
 import { signInWithGoogle } from "../lib/auth";
 import { CONFIG_AUSENTE_MSG, cognitoConfigurado } from "../lib/cognito";
 import { takeLogoutReason } from "../lib/idleSession";
+import { getDispositivo, onDispositivoChange } from "../lib/chaveDispositivo";
+import { motivoRostoDesligado, onRostoDesligadoChange, rostoDesligado } from "../lib/rostoDesligado";
+import { aceitarSessao, identificar } from "../lib/authRosto";
+import { decidirTelaInicial } from "../lib/telaInicial";
+import { ProvaDeVida } from "./rosto/ProvaDeVida";
+import { LiberarComSupervisor } from "./rosto/LiberarComSupervisor";
+import { RegistrarBancada } from "./rosto/RegistrarBancada";
 import { BerzerkLogo } from "./BerzerkLogo";
 import { AmbientBackground } from "./AmbientBackground";
 
@@ -30,6 +37,13 @@ export function Login({
   const [version, setVersion] = useState<string>("");
   // Motivo do último logout forçado (consumido na leitura — some no próximo login).
   const [reason] = useState(() => takeLogoutReason());
+  // Login por rosto: só existe em bancada REGISTRADA. Sem registro nada aqui muda, além do link discreto.
+  const [dispositivo, setDispositivo] = useState(() => getDispositivo());
+  const [desligado, setDesligado] = useState(() => rostoDesligado());
+  const [modo, setModo] = useState<"inicio" | "rosto" | "supervisor" | "registrar">("inicio");
+  useEffect(() => onDispositivoChange(setDispositivo), []);
+  useEffect(() => onRostoDesligadoChange(setDesligado), []);
+  const tela = decidirTelaInicial({ registrada: dispositivo !== null, rostoDesligado: desligado });
 
   useEffect(() => {
     getVersion().then(setVersion).catch(() => setVersion(""));
@@ -75,53 +89,105 @@ export function Login({
         </header>
 
         <section style={authSection}>
-          <p style={kicker}>Acesso restrito</p>
-          <p style={cardSub}>
-            Entrar no Nexus com <code style={domainTag}>@berzerk.com.br</code>
-          </p>
-
-          {reason && (
-            <div style={infoBox}>
-              {reason.kind === "idle"
-                ? `Sessão encerrada por inatividade (${reason.minutes} min sem uso). Entre com a SUA conta pra continuar.`
-                : `Sessão encerrada pelo servidor: ${reason.message}. Entre de novo pra continuar.`}
-            </div>
-          )}
-          {!cognitoConfigurado() && <div style={errorBox}>{CONFIG_AUSENTE_MSG}</div>}
-          {error && <div style={errorBox}>{error}</div>}
-
-          {!busy ? (
-            <button
-              type="button"
-              onClick={handleClick}
-              style={primaryBtn}
-              className="berzerk-login-btn"
-            >
-              <GoogleG />
-              <span>Entrar com Google</span>
-            </button>
+          {modo === "rosto" ? (
+            <ProvaDeVida
+              finalidade="identificar"
+              confirmar={async (id) => aceitarSessao(await identificar(id))}
+              onCancelar={() => setModo("inicio")}
+            />
+          ) : modo === "supervisor" ? (
+            <LiberarComSupervisor onCancelar={() => setModo("inicio")} />
+          ) : modo === "registrar" ? (
+            <RegistrarBancada onConcluido={() => setModo("inicio")} onCancelar={() => setModo("inicio")} />
           ) : (
-            <div style={busyStack}>
-              <div style={spinnerWrap}>
-                <Spinner />
-                <span style={spinnerText}>Abrindo o navegador…</span>
-              </div>
-              <p style={busyNote}>
-                {emailDoHandoff ? (
-                  <>
-                    Entrando como {emailDoHandoff}.<br />
-                  </>
+            <>
+              <p style={kicker}>Acesso restrito</p>
+              <p style={cardSub}>
+                {tela === "rosto" ? (
+                  "Entre com o seu rosto nesta bancada"
                 ) : (
                   <>
-                    Continue o login no navegador.<br />
+                    Entrar no Nexus com <code style={domainTag}>@berzerk.com.br</code>
                   </>
                 )}
-                Esta janela voltará automaticamente.
               </p>
-              <button type="button" onClick={handleCancel} style={cancelBtn}>
-                Cancelar
-              </button>
-            </div>
+
+              {reason && (
+                <div style={infoBox}>
+                  {reason.kind === "idle"
+                    ? `Sessão encerrada por inatividade (${reason.minutes} min sem uso). Entre com a SUA conta pra continuar.`
+                    : reason.kind === "server"
+                      ? `Sessão encerrada pelo servidor: ${reason.message}. Entre de novo pra continuar.`
+                      : reason.message}
+                </div>
+              )}
+              {tela === "google-rosto-desligado" && (
+                <div style={infoBox}>
+                  {motivoRostoDesligado() === "cofre"
+                    ? "Login por rosto desligado nesta execução: o cofre de credenciais do Windows não respondeu. Entre com o Google; reinicie o app para tentar de novo."
+                    : "Login por rosto ainda não está ligado."}
+                </div>
+              )}
+              {!cognitoConfigurado() && <div style={errorBox}>{CONFIG_AUSENTE_MSG}</div>}
+              {error && <div style={errorBox}>{error}</div>}
+
+              {tela === "rosto" && !busy && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setModo("rosto")}
+                    style={{ ...primaryBtn, marginBottom: 10, background: "var(--accent)", color: "var(--accent-text)" }}
+                  >
+                    <span>Entrar com o rosto</span>
+                  </button>
+                </>
+              )}
+
+              {!busy ? (
+                <button
+                  type="button"
+                  onClick={handleClick}
+                  style={primaryBtn}
+                  className="berzerk-login-btn"
+                >
+                  <GoogleG />
+                  <span>Entrar com Google</span>
+                </button>
+              ) : (
+                <div style={busyStack}>
+                  <div style={spinnerWrap}>
+                    <Spinner />
+                    <span style={spinnerText}>Abrindo o navegador…</span>
+                  </div>
+                  <p style={busyNote}>
+                    {emailDoHandoff ? (
+                      <>
+                        Entrando como {emailDoHandoff}.<br />
+                      </>
+                    ) : (
+                      <>
+                        Continue o login no navegador.<br />
+                      </>
+                    )}
+                    Esta janela voltará automaticamente.
+                  </p>
+                  <button type="button" onClick={handleCancel} style={cancelBtn}>
+                    Cancelar
+                  </button>
+                </div>
+              )}
+
+              {!busy && tela === "rosto" && (
+                <button type="button" onClick={() => setModo("supervisor")} style={linkBtn}>
+                  Rosto não reconhecido? Liberar com supervisor
+                </button>
+              )}
+              {!busy && tela === "google" && (
+                <button type="button" onClick={() => setModo("registrar")} style={linkBtn}>
+                  Registrar esta bancada
+                </button>
+              )}
+            </>
           )}
         </section>
       </main>
@@ -263,6 +329,19 @@ const primaryBtn: CSSProperties = {
   gap: 12,
   transition: "background 120ms, border-color 120ms, transform 80ms",
   boxShadow: "0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 4px 16px -8px rgba(0, 0, 0, 0.25)",
+};
+
+const linkBtn: CSSProperties = {
+  marginTop: 16,
+  alignSelf: "center",
+  padding: "6px 10px",
+  fontSize: 11,
+  background: "transparent",
+  color: "var(--text-faint)",
+  border: "none",
+  cursor: "pointer",
+  textDecoration: "underline",
+  textUnderlineOffset: 3,
 };
 
 const busyStack: CSSProperties = {

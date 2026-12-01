@@ -200,18 +200,27 @@ export type OpcoesLogin = {
 };
 
 export async function iniciarLogin(opcoes: OpcoesLogin = {}): Promise<{ error: Error | null }> {
-  if (!config) return { error: new Error(CONFIG_AUSENTE_MSG) };
+  const r = await abrirAuthorize(opcoes, false);
+  return { error: r.error };
+}
+
+/** Sobe o loopback, guarda o fluxo PKCE e abre o Hosted UI. `avulso` = o token NÃO vira a sessão do app. */
+async function abrirAuthorize(
+  opcoes: OpcoesLogin & { maxAgeSegundos?: number },
+  avulso: boolean,
+): Promise<{ error: Error | null; state: string }> {
+  if (!config) return { error: new Error(CONFIG_AUSENTE_MSG), state: "" };
 
   let redirectUri: string;
   try {
     redirectUri = await invoke<string>("start_oauth_listener");
   } catch (err) {
-    return { error: err instanceof Error ? err : new Error(String(err)) };
+    return { error: err instanceof Error ? err : new Error(String(err)), state: "" };
   }
 
   const { verifier, challenge } = await gerarPkce();
   const state = novoState();
-  guardarFluxo({ state, verifier, redirectUri, criadoEm: Date.now() });
+  guardarFluxo({ state, verifier, redirectUri, criadoEm: Date.now(), ...(avulso ? { avulso: true } : {}) });
 
   const seletorDeConta = opcoes.seletorDeConta ?? true;
   const email = opcoes.email?.trim();
@@ -227,15 +236,59 @@ export async function iniciarLogin(opcoes: OpcoesLogin = {}): Promise<{ error: E
     // Direto pro Google, sem a tela de seleção de provedor do Cognito.
     identity_provider: "Google",
     ...(seletorDeConta ? { prompt: "select_account" } : {}),
+    ...(opcoes.maxAgeSegundos !== undefined ? { max_age: String(opcoes.maxAgeSegundos) } : {}),
     ...(email ? { login_hint: email } : {}),
   });
 
   try {
     await openUrl(`${config.dominio}/oauth2/authorize?${params}`);
   } catch (err) {
-    return { error: err instanceof Error ? err : new Error(String(err)) };
+    return { error: err instanceof Error ? err : new Error(String(err)), state };
   }
-  return { error: null };
+  return { error: null, state };
+}
+
+// ── Id token AVULSO (login por rosto) ────────────────────────────────────────
+
+/** Quanto esperar o supervisor/administrador terminar o login no navegador. */
+const AVULSO_TETO_MS = 5 * 60_000;
+/** Idade máxima do `auth_time` que o app aceita mandar pra elevação (o servidor exige ≤ 5 min). */
+export const AUTH_TIME_MAX_SEGUNDOS = 4 * 60;
+
+const avulsosPendentes = new Map<
+  string,
+  { resolver: (idToken: string) => void; rejeitar: (e: Error) => void; timer: ReturnType<typeof setTimeout> }
+>();
+
+/**
+ * Login Google (mesmo fluxo PKCE e loopback) que devolve só o id token, SEM tocar a sessão guardada — pro
+ * supervisor liberar alguém (`liberar-sso`) e pra elevar a sessão por rosto a administrador (`elevar`).
+ * Sempre mostra o seletor de contas (máquina compartilhada). Com `recente`, pede login recente
+ * (`max_age`) e RECUSA, no próprio app, um token com `auth_time` velho demais (o servidor exige ≤ 5 min).
+ */
+export async function obterIdTokenAvulso(opcoes: { recente?: boolean } = {}): Promise<string> {
+  const { error, state } = await abrirAuthorize(
+    { seletorDeConta: true, ...(opcoes.recente ? { maxAgeSegundos: 60 } : {}) },
+    true,
+  );
+  if (error) throw error;
+  const idToken = await new Promise<string>((resolver, rejeitar) => {
+    const timer = setTimeout(() => {
+      avulsosPendentes.delete(state);
+      rejeitar(new Error("O login no navegador demorou demais. Tente de novo."));
+    }, AVULSO_TETO_MS);
+    avulsosPendentes.set(state, { resolver, rejeitar, timer });
+  });
+  if (opcoes.recente && !authTimeRecente(idToken)) {
+    throw new Error("O login Google não foi recente o bastante. Tente de novo e confirme o login na janela do Google.");
+  }
+  return idToken;
+}
+
+/** O `auth_time` do id token tem no máximo `AUTH_TIME_MAX_SEGUNDOS`? (Sem `auth_time`, não vale.) */
+export function authTimeRecente(idToken: string, agoraMs: number = Date.now()): boolean {
+  const t = lerClaims(idToken).auth_time;
+  return typeof t === "number" && agoraMs / 1000 - t <= AUTH_TIME_MAX_SEGUNDOS;
 }
 
 /**
@@ -257,7 +310,15 @@ export async function concluirLogin(
 
   const erro = url.searchParams.get("error");
   if (erro) {
-    return { error: new Error(url.searchParams.get("error_description") ?? erro) };
+    const e = new Error(url.searchParams.get("error_description") ?? erro);
+    // Erro de um login avulso volta pra quem o pediu (o `state` ainda vem no retorno de erro do Cognito).
+    const stateDoErro = url.searchParams.get("state");
+    if (stateDoErro && avulsosPendentes.has(stateDoErro)) {
+      consumirFluxo(stateDoErro);
+      rejeitarAvulso(stateDoErro, e);
+      return { error: null, ignorado: true };
+    }
+    return { error: e };
   }
 
   const code = url.searchParams.get("code");
@@ -283,7 +344,12 @@ export async function concluirLogin(
       }).toString(),
     });
     if (!res.ok) {
-      return { error: new Error(`Falha na troca do código por tokens: HTTP ${res.status}`) };
+      const e = new Error(`Falha na troca do código por tokens: HTTP ${res.status}`);
+      if (fluxo.avulso) {
+        rejeitarAvulso(fluxo.state, e);
+        return { error: null, ignorado: true };
+      }
+      return { error: e };
     }
     const raw = (await res.json()) as {
       id_token: string;
@@ -291,11 +357,37 @@ export async function concluirLogin(
       refresh_token: string;
       expires_in: number;
     };
+    if (fluxo.avulso) {
+      // Token avulso: vai pra quem pediu, a sessão do app (Google ou rosto) não muda.
+      resolverAvulso(fluxo.state, raw.id_token);
+      return { error: null, ignorado: true };
+    }
     guardar(daResposta(raw, raw.refresh_token));
     return { error: null };
   } catch (err) {
-    return { error: err instanceof Error ? err : new Error(String(err)) };
+    const erro = err instanceof Error ? err : new Error(String(err));
+    if (fluxo.avulso) {
+      rejeitarAvulso(fluxo.state, erro);
+      return { error: null, ignorado: true };
+    }
+    return { error: erro };
   }
+}
+
+function resolverAvulso(state: string, idToken: string): void {
+  const p = avulsosPendentes.get(state);
+  if (!p) return;
+  clearTimeout(p.timer);
+  avulsosPendentes.delete(state);
+  p.resolver(idToken);
+}
+
+function rejeitarAvulso(state: string, erro: Error): void {
+  const p = avulsosPendentes.get(state);
+  if (!p) return;
+  clearTimeout(p.timer);
+  avulsosPendentes.delete(state);
+  p.rejeitar(erro);
 }
 
 // ── Logout ───────────────────────────────────────────────────────────────────
@@ -381,7 +473,7 @@ function novoState(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-type Fluxo = { state: string; verifier: string; redirectUri: string; criadoEm: number };
+type Fluxo = { state: string; verifier: string; redirectUri: string; criadoEm: number; avulso?: boolean };
 
 /** O fluxo é indexado pelo `state` — dois logins seguidos não se atropelam. */
 function guardarFluxo(fluxo: Fluxo): void {

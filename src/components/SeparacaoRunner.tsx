@@ -77,7 +77,7 @@ import {
 import { PickingGeralModal } from "./PickingGeralModal";
 import { ItensFaltantesModal } from "./ItensFaltantesModal";
 import { nomeDaOperadora } from "./OperatorChip";
-import { getSessaoSync } from "../lib/cognito";
+import { getOperadorEmail, getOperadorNome, getOperadorSub } from "../lib/operador";
 import { SeparacaoHistoryModal } from "./SeparacaoHistoryModal";
 import { ListasImpressasModal } from "./ListasImpressasModal";
 import { PedirReposicaoModal } from "./PedirReposicaoModal";
@@ -2422,7 +2422,7 @@ export function SeparacaoRunner({
   const teveListaRef = useRef(false);
   if (comLista.length > 0) teveListaRef.current = true;
 
-  const operadora = nomeDaOperadora(getSessaoSync()?.email ?? null);
+  const operadora = nomeDaOperadora(getOperadorEmail() ?? getOperadorNome());
 
   return (
     <div style={page}>
@@ -2642,7 +2642,7 @@ export function SeparacaoRunner({
               onComplete={() => void finish()}
               onRestart={restartLeitura}
               onSkip={() => void devolverAtual()}
-              onSoltar={podeSoltarSemPin(order, getSessaoSync()?.sub) ? () => setSoltarOpen(true) : undefined}
+              onSoltar={podeSoltarSemPin(order, getOperadorSub()) ? () => setSoltarOpen(true) : undefined}
               onPular={pularAtual}
               onSupervisor={liberarOuConcluir}
               onFaltantes={() => setFaltantesOpen(true)}

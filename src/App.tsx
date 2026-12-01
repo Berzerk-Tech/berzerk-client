@@ -1,5 +1,13 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { getSessao, getSessaoSync, onSessaoChange, type SessaoCognito } from "./lib/cognito";
+import { conferirDispositivoNoBoot, getDispositivo } from "./lib/chaveDispositivo";
+import {
+  carregarSessaoRosto,
+  descartarSessaoGuardada,
+  getEstadoSessaoRosto,
+  onSessaoRostoChange,
+  type EstadoSessaoRosto,
+} from "./lib/sessaoRosto";
 import { handleOAuthCallback, listenForOAuthCallback } from "./lib/auth";
 import {
   initDeepLinks,
@@ -25,6 +33,8 @@ import { SettingsPlaceholder } from "./components/SettingsPlaceholder";
 import { UpdateRequired } from "./components/UpdateRequired";
 import { Toast } from "./components/Toast";
 import { IdleSessionGuard } from "./components/IdleSessionGuard";
+import { BloqueioOverlay } from "./components/rosto/BloqueioOverlay";
+import { ATRIBUTO_TECLADO_LIVRE } from "./lib/sessaoRosto";
 import { RfidProvider } from "./contexts/RfidContext";
 
 /**
@@ -45,6 +55,8 @@ import { RfidProvider } from "./contexts/RfidContext";
 export default function App() {
   // Sessão do NEXUS (Cognito): é ela que diz se o app está logado.
   const [sessao, setSessao] = useState<SessaoCognito | null>(() => getSessaoSync());
+  // Sessão por rosto (bancada registrada): a outra identidade possível. Tem prioridade quando existe.
+  const [rosto, setRosto] = useState<EstadoSessaoRosto>(() => getEstadoSessaoRosto());
   const [loading, setLoading] = useState(true);
   const [screen, setScreen] = useState<Screen>("home");
   const [bloqueio, setBloqueio] = useState<Bloqueio | null>(() => bloqueioAtual());
@@ -59,9 +71,20 @@ export default function App() {
   useEffect(() => {
     // Boot: renova a sessão do Cognito se estiver perto de expirar e só então
     // decide entre Login e app (evita piscar a tela de login em quem já logou).
-    void getSessao()
-      .then((s) => setSessao(s))
-      .finally(() => setLoading(false));
+    // O registro da bancada só vale com a chave no cofre; a sessão por rosto só com o registro.
+    const bootRosto = conferirDispositivoNoBoot().then(async () => {
+      if (getDispositivo()) await carregarSessaoRosto();
+      else descartarSessaoGuardada();
+    });
+    void Promise.all([getSessao().then((s) => setSessao(s)), bootRosto.catch(() => undefined)]).finally(() =>
+      setLoading(false),
+    );
+    const pararRosto = onSessaoRostoChange((e) => {
+      setRosto(e);
+      if (e.estado === "nenhuma") setScreen("home");
+    });
+    // A sessão por rosto pode ter sido carregada antes deste efeito registrar o ouvinte.
+    setRosto(getEstadoSessaoRosto());
 
     const pararSessao = onSessaoChange((s) => {
       setSessao(s);
@@ -89,6 +112,8 @@ export default function App() {
       onAuthResult: (result: DeepLinkAuthResult) => {
         if (result.kind === "success") {
           setDeepLinkError(null);
+          // Sessão por rosto: o link não navega nem desmonta nada (a Separação devolveria o lote ao sair).
+          if (getEstadoSessaoRosto().estado !== "nenhuma") return;
           setScreen("home");
           setToast(`Conectado como ${result.email}`);
         } else {
@@ -114,6 +139,7 @@ export default function App() {
     if (motivo) setToast(motivo);
 
     return () => {
+      pararRosto();
       pararSessao();
       stopDeepLink();
       stopNexusHandoff();
@@ -145,8 +171,13 @@ export default function App() {
     setScreen(destino);
   };
 
+  // Com sessão por rosto (ativa OU bloqueada) a árvore da mesa NUNCA é desmontada por causa da trava de versão:
+  // desmontar o `SeparacaoRunner` devolveria o lote de quem está ausente. A tela de atualização obrigatória
+  // entra por cima (fora da árvore `inert`) e a árvore fica como estava.
+  const preservarArvore = rosto.estado !== "nenhuma";
+
   let content: ReactNode;
-  if (bloqueio) {
+  if (bloqueio && !preservarArvore) {
     // Antes do `loading` e antes do Login: uma mesa desatualizada não opera,
     // e não há tela abaixo desta que faça sentido mostrar.
     content = <UpdateRequired bloqueio={bloqueio} />;
@@ -156,7 +187,7 @@ export default function App() {
         <div style={{ color: "var(--text-muted)", fontSize: 13 }}>Carregando…</div>
       </div>
     );
-  } else if (!sessao) {
+  } else if (!sessao && rosto.estado === "nenhuma") {
     content = naCasca(
       <Login
         deepLinkError={deepLinkError}
@@ -169,11 +200,14 @@ export default function App() {
       />,
     );
   } else {
-    const email = sessao.email ?? "(sem email)";
+    // Rosto tem prioridade. Sem e-mail de token, o operador é o nome de cadastro (e o id do usuário).
+    const doRosto = rosto.estado !== "nenhuma" ? rosto.dados : null;
+    const email = doRosto ? doRosto.usuario.nome || "(sem nome)" : (sessao?.email ?? "(sem email)");
+    const operatorId = doRosto ? doRosto.usuario.id : (sessao?.sub ?? "");
     const stationShortId = getStationShortId();
     if (screen === "rfid")
       content = naCasca(
-        <BatchBrowser operatorId={sessao.sub} operatorEmail={email} onBack={back} />,
+        <BatchBrowser operatorId={operatorId} operatorEmail={email} onBack={back} />,
       );
     else if (screen === "nf") content = naCasca(<Expedicao onBack={back} />);
     else if (screen === "devolucao") content = naCasca(<Devolucao onBack={back} />);
@@ -186,15 +220,46 @@ export default function App() {
       );
   }
 
+  const logado = !!sessao || rosto.estado !== "nenhuma";
+  const bloqueada = rosto.estado === "bloqueada";
+
   // RfidProvider acima da sessão: a conexão da mesa sobrevive a logout/troca de operadora.
   return (
     <RfidProvider>
-      {sessao && !bloqueio && <IdleSessionGuard />}
-      {toast && !bloqueio && <Toast message={toast} onDismiss={() => setToast(null)} />}
-      {content}
+      {logado && (!bloqueio || preservarArvore) && <IdleSessionGuard />}
+      {/*
+        Ausência (sessão por rosto bloqueada): a árvore inteira fica `inert` — sem clique, teclado nem foco — mas
+        MONTADA, então a mesa e o lote continuam como estavam. `display: contents` não mexe no layout. A chave é o
+        token: outra pessoa que desbloqueia traz token novo e a árvore recomeça do zero (Home, sem estado da
+        pessoa anterior).
+      */}
+      <div
+        key={rosto.estado !== "nenhuma" ? rosto.dados.token : "google"}
+        style={{ display: "contents" }}
+        inert={bloqueada || (!!bloqueio && preservarArvore)}
+      >
+        {toast && !bloqueio && <Toast message={toast} onDismiss={() => setToast(null)} />}
+        {content}
+      </div>
+      {bloqueada && rosto.estado === "bloqueada" && <BloqueioOverlay nome={rosto.dados.usuario.nome} />}
+      {/* Atualização obrigatória por cima, FORA do `inert`: o botão Instalar e o teclado têm que funcionar. */}
+      {bloqueio && preservarArvore && (
+        <div {...{ [ATRIBUTO_TECLADO_LIVRE]: "" }} style={camadaDeAtualizacao}>
+          <UpdateRequired bloqueio={bloqueio} />
+        </div>
+      )}
     </RfidProvider>
   );
 }
+
+const camadaDeAtualizacao: CSSProperties = {
+  position: "fixed",
+  inset: 0,
+  // Acima do overlay de ausência (2147483000).
+  zIndex: 2147483001,
+  overflow: "auto",
+  background: "var(--bg)",
+};
 
 const loadingPage: CSSProperties = {
   minHeight: "100vh",

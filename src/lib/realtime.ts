@@ -7,7 +7,9 @@
 // WS é gatilho, não fonte de verdade: quem assina refaz o fetch ao receber o
 // evento e mantém um polling lento de fallback — se o WS cair, nada quebra.
 
-import { getIdToken } from "./cognito";
+import { getBearer } from "./bearer";
+import { parametrosAssinadosDoWs } from "./chaveDispositivo";
+import { onSessaoRostoChange, sessaoRostoBloqueada } from "./sessaoRosto";
 
 /** Eventos que o servidor empurra. Discriminados por `type`. */
 export type EventoRealtime = "queue.changed" | "print-jobs.changed" | "exclusoes-globais.changed";
@@ -16,6 +18,22 @@ const WS_URL = (import.meta.env.VITE_SEPARACAO_WS_URL ?? "").replace(/\/$/, "");
 
 const INITIAL_RETRY_MS = 3_000;
 const MAX_RETRY_MS = 60_000;
+
+/**
+ * Como conectar o `$connect`. Google: `?token=<id_token>`, como sempre. Sessão por rosto: o token `bzr_…` vai
+ * pelo SUBPROTOCOLO (`Sec-WebSocket-Protocol: bearer, <token>`, que o Nexus aceita e ecoa) — fora da URL, então
+ * fora do access log do API Gateway — e só `dispositivo`, `ts` e `assinatura` vão na query (o webview não manda
+ * header no WebSocket; a mensagem assinada é `WS\n$connect\n<ts>\n`). Assinada a CADA conexão, reconexão
+ * incluída. Sem sessão: URL pura.
+ */
+export async function montarConexaoDoWs(base: string): Promise<{ url: string; protocolos?: string[] }> {
+  const bearer = await getBearer();
+  if (!bearer) return { url: base };
+  if (bearer.tipo === "google") return { url: `${base}?${new URLSearchParams({ token: bearer.token })}` };
+  const a = await parametrosAssinadosDoWs();
+  const params = new URLSearchParams({ dispositivo: a.dispositivo, ts: a.ts, assinatura: a.assinatura });
+  return { url: `${base}?${params}`, protocolos: ["bearer", bearer.token] };
+}
 
 /**
  * Assina UM evento do servidor. `onChange` também dispara ao (re)conectar —
@@ -55,9 +73,11 @@ export function subscribeEventos(
   let stopped = false;
   let retryMs = INITIAL_RETRY_MS;
   let timer: number | undefined;
+  /** Sessão por rosto bloqueada (ausência): sem socket e sem retry até desbloquear. */
+  let pausado = false;
 
   const schedule = () => {
-    if (stopped) return;
+    if (stopped || pausado) return;
     onStatus?.("disconnected");
     timer = window.setTimeout(() => void connect(), retryMs);
     retryMs = Math.min(retryMs * 2, MAX_RETRY_MS);
@@ -65,21 +85,31 @@ export function subscribeEventos(
 
   const connect = async () => {
     if (stopped) return;
+    if (sessaoRostoBloqueada()) {
+      // O servidor recusaria o `$connect`: não fica reconectando em loop. Volta quando desbloquear.
+      pausado = true;
+      onStatus?.("disconnected");
+      return;
+    }
     onStatus?.("connecting");
-    let token: string | undefined;
+    let alvo: { url: string; protocolos?: string[] } = { url: WS_URL };
     try {
-      token = (await getIdToken()) ?? undefined;
+      alvo = await montarConexaoDoWs(WS_URL);
     } catch {
-      /* sem sessão: tenta mesmo assim; o connect leva 401 e cai no retry */
+      /* sem sessão/assinatura: tenta mesmo assim; o connect leva 401 e cai no retry */
     }
     // Re-checa DEPOIS do await: se o unsubscribe rodou enquanto buscávamos o
     // token, criar o socket aqui vazaria uma conexão viva pra sempre (o
     // ws?.close() do unsubscribe já passou e não alcança este socket).
     if (stopped) return;
-    const url = token ? `${WS_URL}?token=${encodeURIComponent(token)}` : WS_URL;
+    if (sessaoRostoBloqueada()) {
+      pausado = true;
+      onStatus?.("disconnected");
+      return;
+    }
 
     try {
-      ws = new WebSocket(url);
+      ws = alvo.protocolos ? new WebSocket(alvo.url, alvo.protocolos) : new WebSocket(alvo.url);
     } catch {
       schedule();
       return;
@@ -102,10 +132,31 @@ export function subscribeEventos(
     ws.onclose = () => schedule();
   };
 
+  // Ausência: derruba o socket e para de tentar; ao desbloquear, reconecta na hora (com assinatura nova).
+  const pararSessao = onSessaoRostoChange((e) => {
+    if (stopped) return;
+    if (e.estado === "bloqueada") {
+      pausado = true;
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+      if (ws) {
+        ws.onclose = null;
+        ws.close();
+        ws = null;
+      }
+      onStatus?.("disconnected");
+    } else if (pausado) {
+      pausado = false;
+      retryMs = INITIAL_RETRY_MS;
+      void connect();
+    }
+  });
+
   void connect();
 
   return () => {
     stopped = true;
+    pararSessao();
     if (timer) clearTimeout(timer);
     ws?.close();
   };
