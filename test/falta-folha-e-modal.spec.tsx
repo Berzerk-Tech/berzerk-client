@@ -90,20 +90,18 @@ beforeEach(() => {
 describe("aba Filtro Mistos com peça em falta", () => {
   const QUEUE = { mode: "total" as const, size: "M", sizes: ["M"] };
 
-  it("tamanho em falta aparece riscado com o selo; produto com todos os tamanhos em falta mostra 'produto em falta'", async () => {
+  // 01/12: voltou a sumir. A lista casa nome + tamanho como o servidor, então o pedido com a peça em
+  // falta sai do quadro e a peça não aparece mais (riscada ficava "lá mesmo com o filtro").
+  it("peça em falta some da lista: fica só o que os pedidos restantes precisam", async () => {
     getExclusoesGlobais.mockResolvedValue(
       galpao([termo("1", "Oversized - Zeus", "G"), termo("2", "Oversized - Hera", "G")]),
     );
     render(<PickingFiltersModal {...props} queue={QUEUE} />);
     fireEvent.click(await screen.findByRole("button", { name: /Filtro Mistos/ }));
-    await waitFor(() => expect(screen.getAllByTestId("mistos-em-falta").length).toBe(2));
-    const [zeus, hera] = screen.getAllByTestId("mistos-em-falta");
-    // Zeus precisa de G e GG; só o G acabou: risca o G, sem o selo do produto.
-    expect(zeus.textContent).toContain("G em falta");
-    expect(zeus.textContent).not.toContain("produto em falta");
-    // Hera só precisa do G e ele acabou.
-    expect(hera.textContent).toContain("produto em falta");
-    expect(zeus.querySelector("s")?.textContent).toBe("G");
+    // Pedidos a e b têm Zeus G (em falta) e saem; sobra o c, que precisa do Zeus GG.
+    await waitFor(() => expect(screen.getAllByText(/Zeus/).length).toBeGreaterThan(0));
+    expect(screen.queryByText(/Hera/)).toBeNull();
+    expect(screen.queryByTestId("mistos-em-falta")).toBeNull();
   });
 
   it("sem lista do galpão a linha fica como era", async () => {

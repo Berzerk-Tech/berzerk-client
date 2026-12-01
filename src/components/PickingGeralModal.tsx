@@ -37,6 +37,7 @@ import { miniatura } from "../lib/imagens";
 import { printPdfBase64 } from "../lib/printer";
 import { getLabelPrinter } from "../services/printerConfig";
 import type { ExclusaoGlobal } from "../services/exclusoesGlobais";
+import { pedidosMistosSemFalta } from "../lib/faltaNoGalpao";
 import { mensagemDeImpressao, temImpressora } from "../lib/mensagemImpressao";
 import {
   getQueueProducts,
@@ -302,15 +303,19 @@ export function PickingGeralModal({
     // Fila inteira: tira o que a exclusão (galpão ∪ estação) e a adição barram
     // no claim — senão a folha lista misto que nunca vem (Victor, 07/11).
     return fechamCom(
-      pedidosMistosNosFiltros(
-        // `loteBruto`: a consulta da fila inteira não é recortada pela lista escolhida.
-        pedidosMistos({ fila: products ?? [], lote: loteBruto, size: queue.size, sizes: queue.sizes }),
-        [...(exclusoesGlobais ?? []), ...(filters.excludeProducts ?? [])],
-        filters.includeProducts,
+      // Falta com tamanho casa nome + tamanho, como o claim: a peça excluída não entra na folha.
+      pedidosMistosSemFalta(
+        pedidosMistosNosFiltros(
+          // `loteBruto`: a consulta da fila inteira não é recortada pela lista escolhida.
+          pedidosMistos({ fila: products ?? [], lote: loteBruto, size: queue.size, sizes: queue.sizes }),
+          [...(exclusoesGlobais ?? []), ...(filters.excludeProducts ?? [])],
+          filters.includeProducts,
+        ),
+        termosFalta,
       ),
       filters.mistosProdutos ?? [],
     );
-  }, [mistosAtivos, escopo, lote, products, queue.size, queue.sizes, filters.mistosProdutos, filters.excludeProducts, filters.includeProducts, exclusoesGlobais]);
+  }, [mistosAtivos, escopo, lote, products, queue.size, queue.sizes, filters.mistosProdutos, filters.excludeProducts, filters.includeProducts, exclusoesGlobais, termosFalta]);
   const linhasMistos = useMemo(() => pickingMistos(pedidosM, queue.size), [pedidosM, queue.size]);
 
   // Totais: os da API quando vierem (fila inteira), senão recalculados aqui.
