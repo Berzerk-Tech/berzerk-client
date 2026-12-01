@@ -17,7 +17,7 @@
 // 0.8.0 não há mais sessão Supabase derivada para cair junto: a Etiquetagem
 // fala com a API do Nexus.
 
-import { sair } from "./cognito";
+import { encerrarSessaoAtual } from "./authRosto";
 
 let lastActivity = Date.now();
 
@@ -32,7 +32,9 @@ export function lastActivityAt(): number {
 
 export type LogoutReason =
   | { kind: "idle"; minutes: number }
-  | { kind: "server"; message: string };
+  | { kind: "server"; message: string }
+  /** Aviso pronto pro Login (login por rosto: sessão terminou, bancada desvinculada…). */
+  | { kind: "aviso"; message: string };
 
 const REASON_KEY = "berzerk_logout_reason_v1";
 
@@ -67,26 +69,40 @@ export function onBeforeForcedLogout(fn: BeforeLogout): () => void {
 const BEFORE_LOGOUT_CAP_MS = 2500;
 let inFlight: Promise<void> | null = null;
 
+/** Guarda o motivo que o Login vai explicar à operadora. */
+export function registrarMotivoDeSaida(reason: LogoutReason): void {
+  try {
+    localStorage.setItem(REASON_KEY, JSON.stringify(reason));
+  } catch {
+    /* sem storage: só perde a mensagem no Login */
+  }
+}
+
+/**
+ * Roda os hooks de `onBeforeForcedLogout` (com o teto de 2,5 s) SEM derrubar a sessão. É o que o
+ * desbloqueio por OUTRO rosto usa: o lote da pessoa anterior volta pra fila ainda com o token dela.
+ */
+export async function executarHooksDeSaida(): Promise<void> {
+  const hooks = Array.from(beforeLogout).map((fn) =>
+    Promise.resolve()
+      .then(fn)
+      .catch(() => undefined),
+  );
+  await Promise.race([
+    Promise.allSettled(hooks),
+    new Promise((r) => setTimeout(r, BEFORE_LOGOUT_CAP_MS)),
+  ]);
+}
+
 /** Derruba a sessão (idempotente: chamadas concorrentes reaproveitam a mesma). */
 export function forceLogout(reason: LogoutReason): Promise<void> {
   if (inFlight) return inFlight;
   inFlight = (async () => {
+    registrarMotivoDeSaida(reason);
+    await executarHooksDeSaida();
     try {
-      localStorage.setItem(REASON_KEY, JSON.stringify(reason));
-    } catch {
-      /* sem storage: só perde a mensagem no Login */
-    }
-    const hooks = Array.from(beforeLogout).map((fn) =>
-      Promise.resolve()
-        .then(fn)
-        .catch(() => undefined),
-    );
-    await Promise.race([
-      Promise.allSettled(hooks),
-      new Promise((r) => setTimeout(r, BEFORE_LOGOUT_CAP_MS)),
-    ]);
-    try {
-      await sair();
+      // Google: `sair()` do Cognito (e do Hosted UI). Sessão por rosto: `POST /auth/rosto/sair` + cofre.
+      await encerrarSessaoAtual();
     } finally {
       inFlight = null;
     }

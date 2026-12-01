@@ -25,6 +25,9 @@ import { useRfid } from "../contexts/RfidContext";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { signInWithGoogle } from "../lib/auth";
 import { getSessaoSync, onSessaoChange, sair } from "../lib/cognito";
+import { encerrarSessaoRosto } from "../lib/authRosto";
+import { getSessaoRostoSync, onSessaoRostoChange } from "../lib/sessaoRosto";
+import { BancadaCard } from "./rosto/BancadaCard";
 import { listSerialPorts, describePort, type SerialPortInfo } from "../lib/usb";
 import {
   getIprintConfig,
@@ -67,6 +70,8 @@ export function SettingsPlaceholder({ onBack }: Props) {
         <div style={section}>
           <SectionHeader kicker="Sessão" label="Operador" />
           <SessionCard />
+          <div style={{ height: 10 }} />
+          <BancadaCard />
         </div>
 
         <div style={section}>
@@ -137,9 +142,12 @@ export function SettingsPlaceholder({ onBack }: Props) {
  */
 function SessionCard() {
   const [email, setEmail] = useState<string | null>(() => getSessaoSync()?.email ?? null);
+  // Sessão por rosto: o operador é o nome de cadastro e "Trocar usuário" volta pra tela de login.
+  const [nomeRosto, setNomeRosto] = useState<string | null>(() => getSessaoRostoSync()?.usuario.nome ?? null);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   useEffect(() => onSessaoChange((s) => setEmail(s?.email ?? null)), []);
+  useEffect(() => onSessaoRostoChange(() => setNomeRosto(getSessaoRostoSync()?.usuario.nome ?? null)), []);
 
   useEffect(() => {
     let alive = true;
@@ -159,6 +167,10 @@ function SessionCard() {
   // Encerra a sessão (local + Hosted UI) e reabre o login com
   // prompt=select_account: um clique pra trocar de conta na mesa compartilhada.
   const switchUser = async () => {
+    if (getSessaoRostoSync()) {
+      await encerrarSessaoRosto();
+      return;
+    }
     await sair({ encerrarNoNavegador: false });
     await signInWithGoogle();
   };
@@ -177,8 +189,8 @@ function SessionCard() {
   return (
     <div style={infoCard}>
       <div style={infoRow}>
-        <span style={infoLabel}>Conta Google</span>
-        <code style={infoValueMono}>{email ?? "…"}</code>
+        <span style={infoLabel}>{nomeRosto !== null ? "Operador (rosto)" : "Conta Google"}</span>
+        <code style={infoValueMono}>{nomeRosto !== null ? nomeRosto || "…" : (email ?? "…")}</code>
       </div>
       <div style={cardActions}>
         <button type="button" style={btnGhost} className="berzerk-btn-ghost" onClick={toggleFullscreen}>

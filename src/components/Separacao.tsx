@@ -16,7 +16,7 @@ import {
 } from "../lib/soltar-pedido";
 import { useRfid } from "../contexts/RfidContext";
 import { ApiError } from "../lib/api";
-import { getSessaoSync } from "../lib/cognito";
+import { getOperadorSub } from "../lib/operador";
 import { QUEUES, SEM_TAMANHO, queueFor, type Queue } from "../lib/filas";
 import { subscribeQueueChanged } from "../lib/realtime";
 import { useBlackLigado } from "../lib/blackPreferencia";
@@ -587,10 +587,10 @@ export function Separacao({ onBack }: Props) {
             </div>
           )}
           {avisoLista && <div style={retomarAvisoTexto}>{avisoLista}</div>}
-          {comLista.some((o) => podeSoltarSemPin(o, getSessaoSync()?.sub)) && (
+          {comLista.some((o) => podeSoltarSemPin(o, getOperadorSub())) && (
             <ul style={soltarLista}>
               {comLista.map((o) =>
-                podeSoltarSemPin(o, getSessaoSync()?.sub) ? (
+                podeSoltarSemPin(o, getOperadorSub()) ? (
                   <li key={o.id} style={soltarItem}>
                     <span>{o.numero ? `#${o.numero}` : o.id.slice(0, 8)}</span>
                     <button style={devolverBtn} onClick={() => setSoltando(o)}>
@@ -868,7 +868,7 @@ function EntregaEmMaosSecao({
   aviso: string | null;
   onSeparar: (p: EntregaEmMaosPedido) => void;
 }) {
-  const meuSub = getSessaoSync()?.sub ?? null;
+  const meuSub = getOperadorSub() ?? null;
   const abertos = dados.pedidos.filter((p) => p.status === "ready" || p.status === "separating").length;
   const aguardando = dados.pedidos.filter((p) => p.status !== "ready" && p.status !== "separating" && p.status !== "shipped").length;
   const pendentes = dados.pendentes?.length ?? 0;

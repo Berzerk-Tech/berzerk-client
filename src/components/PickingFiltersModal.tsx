@@ -89,7 +89,7 @@ import {
 import { SeloVariante } from "./SeloVariante";
 import { MenuPopover } from "./MenuPopover";
 import { nomeDaOperadora } from "./OperatorChip";
-import { getSessaoSync } from "../lib/cognito";
+import { getOperadorEmail, getOperadorNome } from "../lib/operador";
 import { tamanhoEmFalta } from "../lib/faltaNoGalpao";
 
 // v1 era uma chave ÚNICA e GLOBAL — o filtro escolhido na fila "Único M"
@@ -641,7 +641,7 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, onSalvand
   // ---- Aba Exclusão em duas colunas ----
   const meuNome = useMemo(() => {
     try {
-      const email = getSessaoSync()?.email ?? null;
+      const email = getOperadorEmail() ?? getOperadorNome();
       return email ? nomeDaOperadora(email).toLowerCase() : null;
     } catch {
       return null;

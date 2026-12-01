@@ -30,6 +30,7 @@
 import { getCurrent, onOpenUrl } from "@tauri-apps/plugin-deep-link";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getSessao, getSessaoSync, iniciarLogin } from "./cognito";
+import { getSessaoRostoSync } from "./sessaoRosto";
 import { bloqueioAtual } from "./updateGate";
 
 const SCHEME = "berzerk:";
@@ -160,6 +161,11 @@ async function handleAuth(url: URL, handlers: Handlers): Promise<void> {
   // Handoff do Nexus: e-mail de quem clicou. `login_hint` é o nome do parâmetro
   // no OAuth; aceito também pra quem preferir mandar assim.
   const email = url.searchParams.get("email") ?? url.searchParams.get("login_hint");
+
+  // Sessão por rosto (ativa OU bloqueada): a bancada já tem operador. O link só traz a janela pra frente — NÃO
+  // chama `onAuthResult` (o App voltaria pra Home e desmontaria a mesa; o cleanup da Separação devolve o lote,
+  // inclusive o de quem está ausente atrás do overlay).
+  if (getSessaoRostoSync()) return;
 
   const sessao = (await getSessao()) ?? getSessaoSync();
   if (sessao) {

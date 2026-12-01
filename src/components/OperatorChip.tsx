@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties } from "react";
-import { getSessaoSync, onSessaoChange } from "../lib/cognito";
+import { getOperadorEmail, getOperadorNome, onOperadorChange } from "../lib/operador";
 
 /**
  * Identificação discreta de quem está operando (pedido do Victor): primeiro
@@ -7,9 +7,10 @@ import { getSessaoSync, onSessaoChange } from "../lib/cognito";
  * mostra o e-mail completo.
  */
 export function OperatorChip() {
-  const [email, setEmail] = useState<string | null>(() => getSessaoSync()?.email ?? null);
+  const ler = () => getOperadorEmail() ?? getOperadorNome();
+  const [email, setEmail] = useState<string | null>(ler);
 
-  useEffect(() => onSessaoChange((s) => setEmail(s?.email ?? null)), []);
+  useEffect(() => onOperadorChange(() => setEmail(ler())), []);
 
   if (!email) return null;
 
@@ -25,7 +26,7 @@ export function OperatorChip() {
 export function nomeDaOperadora(email: string | null): string {
   if (!email) return "operadora";
   const local = email.split("@")[0] ?? email;
-  const first = local.split(".")[0] ?? local;
+  const first = local.split(/[.\s]/)[0] || local;
   return first.charAt(0).toUpperCase() + first.slice(1).toLowerCase();
 }
 

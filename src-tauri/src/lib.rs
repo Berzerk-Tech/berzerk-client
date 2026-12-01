@@ -1,3 +1,4 @@
+mod dispositivo;
 mod gpu_prefs;
 mod itag_client;
 mod itag_iprint;
@@ -86,6 +87,13 @@ pub fn run() {
             printing::print_engine_status,
             gpu_prefs::gpu_get_disabled,
             gpu_prefs::gpu_set_disabled,
+            dispositivo::dispositivo_gerar_chave,
+            dispositivo::dispositivo_assinar,
+            dispositivo::dispositivo_tem_chave,
+            dispositivo::dispositivo_apagar,
+            dispositivo::sessao_rosto_guardar,
+            dispositivo::sessao_rosto_ler,
+            dispositivo::sessao_rosto_apagar,
         ])
         .run(context)
         .expect("error while running tauri application");
