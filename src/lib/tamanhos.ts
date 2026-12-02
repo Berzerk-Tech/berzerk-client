@@ -1,5 +1,5 @@
 /** Ordem de exibição dos tamanhos; o que não está aqui vai pro fim. Régua única do client. */
-export const ORDEM_TAMANHOS = ["PP", "P", "M", "G", "GG", "XG", "XXG", "XGG", "G1", "G2", "G3", "U"];
+export const ORDEM_TAMANHOS = ["PP", "P", "M", "G", "GG", "XG", "XXG", "XGG", "G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "U"];
 
 /** Posição do tamanho na régua; desconhecido (ou vazio) = `Infinity`. */
 export function posicaoTamanho(t: string | null | undefined): number {
