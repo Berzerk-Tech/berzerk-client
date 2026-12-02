@@ -2,7 +2,7 @@ import type { OrderItem } from "../services/orders";
 
 /** Tamanhos conhecidos pra extrair do nome quando o item vem sem `tamanho`. */
 export const KNOWN_SIZES = new Set([
-  "PP", "P", "M", "G", "GG", "XG", "XXG", "G1", "G2", "G3", "XGG", "U",
+  "PP", "P", "M", "G", "GG", "XG", "XXG", "G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "XGG", "U",
 ]);
 
 /**

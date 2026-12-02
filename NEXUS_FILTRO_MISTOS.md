@@ -16,7 +16,7 @@ Um pedido misto (`separation_mode = 'total'`) pertence à fila do seu `predomina
 
 1. existe ao menos uma peça de tamanho ≠ `predominant_size` (é misto de verdade), **e**
 2. **todas** as peças de tamanho ≠ `predominant_size` são de produtos da lista, **e**
-3. todas essas peças estão em `P, M, G, GG, XG` (peça em PP/G3/XXG etc. deixa o pedido de fora).
+3. todas essas peças estão em `P, M, G, GG, XG` (no client novo, a lista `mistosTamanhos` — ver adendo de 02/12; peça fora dela deixa o pedido de fora).
 
 Peças do tamanho predominante não entram na conta (podem ser de qualquer produto).
 
@@ -112,3 +112,9 @@ Unitários: união local ∪ global; termo revivido não duplica; case-insensiti
 - **`mistosTamanhos?: string[]`** no body (`POST /separacao/lote`, `/claim`, `/claim-mixed`), SEMPRE junto de `mistosProdutos`: o client manda `["PP","P","M","G","GG","XG","G3"]`. É o conjunto em que a peça fora do predominante pode estar; G1, G2 e XXG continuam deixando o pedido de fora. Sem o campo, o servidor segue em P–XG. Os GETs (`queues`/`queue`/`queue-dates`/`queue-products`) hoje NÃO levam `mistosProdutos` no client, então também não levam `mistosTamanhos`.
 - **Sem limite**: com `mode: "total"` e `mistosProdutos` não vazio o client NÃO manda `quantidade` e mostra "Sem limite" no lugar do seletor; o servidor ignora `quantidade` e o teto de `separacao_lote_tamanho_mistos`, puxa todos que casam (guarda técnica de 500 por puxada).
 - Lista impressa/picking: PP e G3 ganham caixa só na linha (produto) que tem peça nesses tamanhos; ordem dos pedidos na lista PP, P, M, G, GG, XG, G3. "Fora do predominante" segue como antes (inclusive PP numa fila M).
+
+## Adendo 02/12/2026 — todos os tamanhos conhecidos (chamado #100; nexus sobe ANTES)
+
+- **`mistosTamanhos`** passa a ser a lista fechada, nesta ordem: `["PP","P","M","G","GG","XG","XGG","XXG","G1","G2","G3","G4","G5","G6","G7","G8","U"]`. Mistos com boné (U), XXG, G1 e G2 agora fecham; tamanho fora da lista (ex.: "XS") continua deixando o pedido de fora.
+- **Compatibilidade**: servidor ANTIGO responde 400 a tamanho fora da lista dele (PP/G3 só desde 12/11) — por isso o nexus com a lista nova sobe antes deste client. O client só manda o campo junto de `mistosProdutos`, como antes.
+- Picking/etiqueta: P–XG têm caixa fixa; PP, XGG, XXG, G1–G8 e U só ganham caixa na linha (produto) que tem peça nesse tamanho. Ordem dos pedidos na lista = a ordem acima. O tamanho do item é canonizado como no servidor (UN/UNI/ÚNICO→U, EG→XG, EGG→XGG).

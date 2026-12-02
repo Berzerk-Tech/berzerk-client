@@ -88,7 +88,7 @@ describe("claimLote com Filtro Mistos (PP–G3, sem limite)", () => {
     await claimLote({ mode: "total", sizes: ["M"], quantidade: 100, filters: { mistosProdutos: ["Zeus"] } });
     const body = chamadas[0][1]?.body ?? {};
     expect(body.mistosProdutos).toEqual(["Zeus"]);
-    expect(body.mistosTamanhos).toEqual(["PP", "P", "M", "G", "GG", "XG", "G3"]);
+    expect(body.mistosTamanhos).toEqual(["PP", "P", "M", "G", "GG", "XG", "XGG", "XXG", "G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "U"]);
     expect("quantidade" in body).toBe(false);
   });
 

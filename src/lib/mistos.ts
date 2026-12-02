@@ -4,7 +4,7 @@
 // Cada pedido misto pertence à fila do seu tamanho predominante: 1 Leg Day M +
 // 1 Zeus M + 1 Myth G é um "misto do M". As peças do M saem da própria fila do
 // M; só as peças de OUTRO tamanho (o Myth G) precisam vir de um picking. O
-// Filtro Mistos marca PRODUTOS (produto inteiro, todos os tamanhos de PP a G3)
+// Filtro Mistos marca PRODUTOS (produto inteiro, todos os tamanhos)
 // e deixa na fila só os mistos cujas peças de outro tamanho são TODAS desses
 // produtos — assim uma separação pega poucos produtos da prateleira e fecha
 // muitos mistos de uma vez (vazão da Black).
@@ -20,17 +20,20 @@ import { listasDoLote } from "./listasDoLote";
 import { posicaoTamanho } from "./tamanhos";
 
 /**
- * Tamanhos que entram no Filtro Mistos, NA ORDEM (PP antes de P, G3 depois de
- * XG). Peça em G1/G2/XXG etc. deixa o pedido de fora. Vai pro nexus como
+ * Tamanhos que entram no Filtro Mistos, NA ORDEM (PP antes de P; depois de XG
+ * vêm XGG, XXG, G1–G8 e U). Peça fora dessa lista (ex.: "XS") deixa o pedido
+ * de fora. É a lista fechada que o nexus aceita. Vai pro nexus como
  * `mistosTamanhos` junto de `mistosProdutos` (NEXUS_FILTRO_MISTOS.md); sem o
  * campo o servidor segue em P–XG.
  */
-export const TAMANHOS_MISTOS: readonly string[] = ["PP", "P", "M", "G", "GG", "XG", "G3"];
+export const TAMANHOS_MISTOS: readonly string[] = [
+  "PP", "P", "M", "G", "GG", "XG", "XGG", "XXG", "G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "U",
+];
 
 /** Tamanhos com caixa fixa na grade do picking (P–XG sem o da fila). */
 const TAMANHOS_BASE_MISTOS: readonly string[] = ["P", "M", "G", "GG", "XG"];
-/** PP e G3 só ganham caixa na linha (produto) que tem peça nesse tamanho. */
-const TAMANHOS_EXTRA_MISTOS: readonly string[] = ["PP", "G3"];
+/** Tudo fora de P–XG (PP, XGG, XXG, G1–G8, U) só ganha caixa na linha (produto) que tem peça nesse tamanho. */
+const TAMANHOS_EXTRA_MISTOS: readonly string[] = TAMANHOS_MISTOS.filter((t) => !TAMANHOS_BASE_MISTOS.includes(t));
 
 /**
  * Sufixo de tamanho no FIM do nome. A MESMA regra do nexus (`produto-de.ts`,
@@ -120,7 +123,7 @@ function pecaDoItem(it: OrderItem): PecaMisto | null {
   if (!nome) return null;
   const tamanho = itemSize(it) ?? "";
   return {
-    produto: it.produto?.trim() || produtoDe(nome, tamanho || null),
+    produto: it.produto?.trim() || produtoDe(nome, it.tamanho?.trim() || tamanho || null),
     nome,
     tamanho,
     quantidade: it.quantidade,
@@ -227,7 +230,7 @@ export type ProdutoMisto = {
   imagemUrl: string | null;
   /** Em quantos mistos ele aparece como peça de outro tamanho. */
   aparece: number;
-  /** Quantos mistos ele fecha SOZINHO (é o único produto de outro tamanho, e em PP–G3). */
+  /** Quantos mistos ele fecha SOZINHO (é o único produto de outro tamanho, e em `TAMANHOS_MISTOS`). */
   sozinho: number;
 };
 
@@ -252,7 +255,7 @@ export function rankingMistos(pedidos: PedidoMisto[]): ProdutoMisto[] {
   );
 }
 
-/** A regra: fica o pedido cujas peças de outro tamanho são TODAS dos produtos marcados, e em PP–G3. */
+/** A regra: fica o pedido cujas peças de outro tamanho são TODAS dos produtos marcados, e em `TAMANHOS_MISTOS`. */
 export function fechaCom(pedido: PedidoMisto, marcados: ReadonlySet<string>): boolean {
   if (pedido.fora.length === 0) return false;
   return pedido.fora.every((i) => marcados.has(chaveMisto(i.produto)) && TAMANHOS_MISTOS.includes(i.tamanho));
@@ -341,16 +344,16 @@ export function ordenarPorProdutoFora(pedidos: Order[], sizeFila: string): Order
   return [...[...grupos.values()].flat(), ...sem];
 }
 
-/** Tamanhos-base da grade do picking: P–XG sem o da fila (PP/G3 entram por linha, ver `tamanhosDaLinha`). */
+/** Tamanhos-base da grade do picking: P–XG sem o da fila (os extras entram por linha, ver `tamanhosDaLinha`). */
 export function tamanhosForaDaFila(sizeFila: string): string[] {
   const s = sizeFila.trim().toUpperCase();
   return TAMANHOS_BASE_MISTOS.filter((t) => t !== s);
 }
 
 /**
- * Caixas da grade de UMA linha do picking: as P–XG sem o da fila, mais PP e/ou
- * G3 só se a linha tem peça nesses tamanhos (na ordem de `TAMANHOS_MISTOS`) —
- * linha sem PP/G3 fica igual a antes, sem apertar a bobina térmica.
+ * Caixas da grade de UMA linha do picking: as P–XG sem o da fila, mais os extras
+ * (PP, XGG, XXG, G1–G8, U) só se a linha tem peça nesses tamanhos (na ordem de `TAMANHOS_MISTOS`) —
+ * linha sem extras fica igual a antes, sem apertar a bobina térmica.
  */
 export function tamanhosDaLinha(linha: Pick<PickingMisto, "grade">, sizeFila: string): string[] {
   const s = sizeFila.trim().toUpperCase();
@@ -361,7 +364,7 @@ export function tamanhosDaLinha(linha: Pick<PickingMisto, "grade">, sizeFila: st
 
 /**
  * Picking das peças de OUTRO tamanho dos pedidos dados, por produto, do maior
- * pro menor. PP e G3 ganham caixa só na linha que tem peça nesses tamanhos; peça fora de PP–G3 (G1, XXG…) entra no total sem caixa.
+ * pro menor. Os extras (PP, XGG, XXG, G1–G8, U) ganham caixa só na linha que tem peça nesse tamanho.
  */
 export function pickingMistos(pedidos: PedidoMisto[], sizeFila: string): PickingMisto[] {
   const tamanhos = tamanhosForaDaFila(sizeFila);
@@ -394,7 +397,7 @@ export function pickingMistos(pedidos: PedidoMisto[], sizeFila: string): Picking
     .sort(compararPicking);
 }
 
-/** Menor tamanho (ordem de `TAMANHOS_MISTOS`) com peça na linha; sem nenhum, vai pro fim. */
+/** Menor tamanho (régua de `posicaoTamanho`) com peça na linha; sem nenhum, vai pro fim. */
 function menorTamanhoDaLinha(l: Pick<PickingMisto, "grade">): number {
   let menor = Number.POSITIVE_INFINITY;
   for (const [t, q] of Object.entries(l.grade)) {
@@ -461,7 +464,7 @@ export function semProdutosJaTirados(produtos: readonly string[], tirados: Reado
 
 /**
  * Ordem dos pedidos DENTRO de uma lista impressa (a ordem do picking que ela
- * leva na mão): 1) tamanho da peça fora, PP, P, M, G, GG, XG, G3 — pedido com peças
+ * leva na mão): 1) tamanho da peça fora, a ordem de `TAMANHOS_MISTOS` — pedido com peças
  * de tamanhos diferentes entra pelo MENOR; tamanho fora desse conjunto ou
  * pedido sem peça fora vai pro fim; 2) dentro do tamanho, a ordem em que o
  * produto da peça sai no picking impresso (`pickingMistos` sobre os pedidos

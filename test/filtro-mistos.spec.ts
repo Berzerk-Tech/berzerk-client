@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import type { Order, QueueProduct } from "../src/services/orders";
 import {
+  TAMANHOS_MISTOS,
   fechamCom,
   ordenarLoteMistos,
   ordenarPedidosDaLista,
@@ -173,14 +174,39 @@ describe("PP e G3 no Filtro Mistos", () => {
     ],
     "M",
   );
-  it("peça fora em PP e G3 passa; G1/G2/XXG deixam o pedido de fora", () => {
-    expect(fechamCom(peds, ["Zeus"]).map((p) => p.id).sort()).toEqual(["a", "b", "e"]);
+  it("peça fora em PP, G3, G1, XXG e G passa", () => {
+    expect(fechamCom(peds, ["Zeus"]).map((p) => p.id).sort()).toEqual(["a", "b", "c", "d", "e"]);
+  });
+  it("U, G2 e G8 fecham; tamanho desconhecido (XS) deixa o pedido de fora", () => {
+    const p2 = pedidosMistosDaFila(
+      [
+        linha("Leg Day - M", "M", 4, ["a", "b", "c", "d"]),
+        linha("Boné Zeus - U", "U", 1, ["a"]),
+        linha("Zeus - G2", "G2", 1, ["b"]),
+        linha("Zeus - G8", "G8", 1, ["c"]),
+        linha("Zeus - XS", "XS", 1, ["d"]),
+      ],
+      "M",
+    );
+    expect(fechamCom(p2, ["Boné Zeus", "Zeus"]).map((p) => p.id).sort()).toEqual(["a", "b", "c"]);
+  });
+  it("tamanho do item usa os apelidos do servidor (UN→U, EG→XG)", () => {
+    const un = pedido("u", "M", [{ nome: "Leg Day - M", tamanho: "M" }, { nome: "Boné - UN", tamanho: "UN" }]);
+    const eg = pedido("e", "M", [{ nome: "Leg Day - M", tamanho: "M" }, { nome: "Zeus - EG", tamanho: "EG" }]);
+    expect([un, eg].map((o) => passaNoFiltroMistos(o, ["Boné", "Zeus"], "M"))).toEqual([true, true]);
+  });
+  it("TAMANHOS_MISTOS é a lista fechada do nexus, na ordem", () => {
+    expect(TAMANHOS_MISTOS).toEqual(["PP", "P", "M", "G", "GG", "XG", "XGG", "XXG", "G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "U"]);
+  });
+  it("caixa extra (G1, U) só na linha que tem peça nesse tamanho", () => {
+    expect(tamanhosDaLinha({ grade: { P: 0, G: 1, GG: 0, XG: 0, G1: 2, U: 1 } }, "M")).toEqual(["P", "G", "GG", "XG", "G1", "U"]);
+    expect(tamanhosDaLinha({ grade: { P: 0, G: 1, GG: 0, XG: 0 } }, "M")).toEqual(["P", "G", "GG", "XG"]);
   });
   it("passaNoFiltroMistos (Order do lote) aceita PP e G3", () => {
     const pp = pedido("x", "M", [{ nome: "Leg Day - M", tamanho: "M" }, { nome: "Zeus - PP", tamanho: "PP" }]);
     const g3 = pedido("y", "M", [{ nome: "Leg Day - M", tamanho: "M" }, { nome: "Zeus - G3", tamanho: "G3" }]);
     const g1 = pedido("z", "M", [{ nome: "Leg Day - M", tamanho: "M" }, { nome: "Zeus - G1", tamanho: "G1" }]);
-    expect([pp, g3, g1].map((o) => passaNoFiltroMistos(o, ["Zeus"], "M"))).toEqual([true, true, false]);
+    expect([pp, g3, g1].map((o) => passaNoFiltroMistos(o, ["Zeus"], "M"))).toEqual([true, true, true]);
   });
   it("grade: PP e G3 só ganham caixa na linha que tem peça nesses tamanhos", () => {
     const pick = pickingMistos(
