@@ -15,11 +15,24 @@ import {
 
 export type FinalidadeLiveness = "identificar" | "desbloquear" | "liberar";
 
+/** Desafio da sessão de liveness: `luz` pisca cores na tela; `movimento` não (login e desbloqueio). */
+export type DesafioLiveness = "luz" | "movimento";
+
 export type LivenessResponse = {
   sessionId: string;
   regiao: string;
   credenciais: { accessKeyId: string; secretAccessKey: string; sessionToken: string; expiraEm: string };
+  /** Opcional no contrato do Nexus: ausente (API antiga) = `luz`. */
+  desafio?: DesafioLiveness;
 };
+
+/** Sessão já normalizada: `desafio` sempre presente. */
+export type LivenessSessao = LivenessResponse & { desafio: DesafioLiveness };
+
+/** Parse tolerante: só `movimento` dispensa o aviso de luzes; ausente ou desconhecido vale como `luz`. */
+export function desafioDaSessao(valor: unknown): DesafioLiveness {
+  return valor === "movimento" ? "movimento" : "luz";
+}
 
 export type SessaoRostoResponse = {
   token: string;
@@ -55,8 +68,9 @@ export function dadosDaSessao(r: SessaoRostoResponse): DadosSessaoRosto {
 
 // ── Rotas ────────────────────────────────────────────────────────────────────
 
-export function abrirLiveness(finalidade: FinalidadeLiveness): Promise<LivenessResponse> {
-  return apiRequest<LivenessResponse>("/auth/rosto/liveness", { method: "POST", body: { finalidade } });
+export async function abrirLiveness(finalidade: FinalidadeLiveness): Promise<LivenessSessao> {
+  const r = await apiRequest<LivenessResponse>("/auth/rosto/liveness", { method: "POST", body: { finalidade } });
+  return { ...r, desafio: desafioDaSessao(r.desafio) };
 }
 
 export function identificar(livenessSessionId: string): Promise<SessaoRostoResponse> {

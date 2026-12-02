@@ -95,11 +95,16 @@ export const campo: CSSProperties = {
   outline: "none",
 };
 
+/** Moldura da câmera: mesma superfície e borda dos cartões do app; até 520 de largura, altura pelo vídeo (sem faixa vazia embaixo). */
 export const cartaoDoDetector: CSSProperties = {
-  width: 520,
-  maxWidth: "100%",
-  background: "#fff",
-  color: "#111",
+  width: "min(92vw, 520px)",
+  minHeight: 360,
+  maxHeight: "min(86vh, 640px)",
+  display: "flex",
+  flexDirection: "column",
+  background: "var(--bg-card)",
+  color: "var(--text)",
+  border: "1px solid var(--border-strong)",
   borderRadius: 14,
   overflow: "hidden",
   textAlign: "left",

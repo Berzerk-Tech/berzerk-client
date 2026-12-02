@@ -7,10 +7,11 @@ import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties } from 
 import { ApiError, codigoDoErro } from "../../lib/api";
 import {
   abrirLiveness,
+  desafioDaSessao,
   mensagemDeErroLiveness,
   mensagemDeErroRosto,
   type FinalidadeLiveness,
-  type LivenessResponse,
+  type LivenessSessao,
 } from "../../lib/authRosto";
 import { botaoDiscreto, botaoPrimario, botaoSecundario, caixaErro, cartaoDoDetector, texto } from "./estilos";
 
@@ -21,7 +22,7 @@ const LivenessDetector = lazy(() => import("./LivenessDetector"));
 const CONFIRMAR_TENTATIVAS = 4;
 const CONFIRMAR_INTERVALO_MS = 1200;
 
-type Fase = "preparando" | "camera" | "confirmando" | "erro";
+type Fase = "preparando" | "aviso" | "camera" | "confirmando" | "erro";
 
 export type ProvaDeVidaProps = {
   finalidade: FinalidadeLiveness;
@@ -38,11 +39,11 @@ const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export function ProvaDeVida({ finalidade, confirmar, onCancelar, onDesligado, cancelarRotulo }: ProvaDeVidaProps) {
   const [tentativa, setTentativa] = useState(1);
   const [fase, setFase] = useState<Fase>("preparando");
-  const [sessao, setSessao] = useState<LivenessResponse | null>(null);
+  const [sessao, setSessao] = useState<LivenessSessao | null>(null);
   const [erro, setErro] = useState<string | null>(null);
   const [semNovaTentativa, setSemNovaTentativa] = useState(false);
   // StrictMode (dev) roda o efeito duas vezes: a promise por tentativa evita abrir duas sessões pagas.
-  const abertura = useRef<{ tentativa: number; promessa: Promise<LivenessResponse> } | null>(null);
+  const abertura = useRef<{ tentativa: number; promessa: Promise<LivenessSessao> } | null>(null);
 
   useEffect(() => {
     let cancelado = false;
@@ -53,7 +54,9 @@ export function ProvaDeVida({ finalidade, confirmar, onCancelar, onDesligado, ca
       .then((s) => {
         if (cancelado) return;
         setSessao(s);
-        setFase("camera");
+        // Desafio de luz (liberar, ou API antiga sem o campo) pisca cores: avisa antes da câmera, porque a tela
+        // inicial da AWS, que trazia esse aviso, foi desligada. Desafio de movimento vai direto pra câmera.
+        setFase(desafioDaSessao(s.desafio) === "luz" ? "aviso" : "camera");
       })
       .catch((e: unknown) => {
         if (cancelado) return;
@@ -117,10 +120,25 @@ export function ProvaDeVida({ finalidade, confirmar, onCancelar, onDesligado, ca
     );
   }
 
+  if (fase === "aviso" && sessao) {
+    return (
+      <div style={coluna}>
+        <p style={{ ...texto, fontSize: 14, color: "var(--text)" }}>A tela vai piscar em cores por alguns segundos.</p>
+        <p style={texto}>Luzes coloridas podem causar crises em pessoas com epilepsia. Se for o seu caso, não continue.</p>
+        <button type="button" style={botaoPrimario} onClick={() => setFase("camera")}>
+          Continuar
+        </button>
+        <button type="button" style={botaoSecundario} onClick={onCancelar}>
+          Cancelar
+        </button>
+      </div>
+    );
+  }
+
   if (fase === "preparando" || fase === "confirmando" || !sessao) {
     return (
       <div style={coluna}>
-        <p style={texto}>{fase === "confirmando" ? "Conferindo seu rosto…" : "Preparando a verificação…"}</p>
+        <p style={texto}>{fase === "confirmando" ? "Conferindo seu rosto…" : "Preparando…"}</p>
         {fase === "preparando" && (
           <button type="button" style={botaoDiscreto} onClick={onCancelar}>
             Cancelar
@@ -131,7 +149,7 @@ export function ProvaDeVida({ finalidade, confirmar, onCancelar, onDesligado, ca
   }
 
   return (
-    <div style={coluna}>
+    <div style={{ ...coluna, maxWidth: "none" }}>
       <div style={cartaoDoDetector}>
         <Suspense fallback={<p style={{ ...texto, padding: 24, textAlign: "center" }}>Carregando a verificação…</p>}>
           <LivenessDetector
