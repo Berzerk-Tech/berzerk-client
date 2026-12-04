@@ -137,8 +137,8 @@ export function SupervisorModal({ faltantes, sobressalentes = [], onCancel, onCo
 
   const salvarPin = async () => {
     if (!selected || busy) return;
-    if (pinNovo.length < 4) {
-      setError("O PIN novo precisa de pelo menos 4 dígitos.");
+    if (pinNovo.length < 6) {
+      setError("O PIN novo precisa de pelo menos 6 dígitos.");
       return;
     }
     if (pinNovo !== pinNovo2) {
@@ -325,7 +325,7 @@ export function SupervisorModal({ faltantes, sobressalentes = [], onCancel, onCo
                     />
                   </>
                 )}
-                <span style={fieldLabel}>PIN novo (4–12 dígitos)</span>
+                <span style={fieldLabel}>PIN novo (6–12 dígitos)</span>
                 <input
                   style={pinInput}
                   className="berzerk-input"
