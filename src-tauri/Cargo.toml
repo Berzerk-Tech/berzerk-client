@@ -39,7 +39,7 @@ urlencoding = "2"
 base64 = "0.23"
 # Resolve o diretório de config do app (%APPDATA% no Windows) pra preferência
 # de GPU — já é dependência transitiva do tauri, então não muda o lock à toa.
-dirs = "6"
+dirs = "7"
 # Login por rosto (Fase 2): a chave ECDSA P-256 do aparelho mora no cofre do SO
 # (Windows Credential Manager; Secret Service no Linux) e NUNCA chega ao webview.
 keyring = "4"
