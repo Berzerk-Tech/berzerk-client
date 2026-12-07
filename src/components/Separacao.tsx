@@ -30,12 +30,15 @@ import {
   somarDias,
   type DataDaSelecao,
 } from "../lib/dataDaSelecao";
+import { resumoDaFila } from "../lib/panorama";
+import { PanoramaDaFila, PanoramaGeralModal } from "./PanoramaFilas";
 import {
   claimOrder,
   devolverLote,
   filaMercadoLivreDesligada,
   getEntregaEmMaos,
   getMeusPedidos,
+  getPanorama,
   getQueueCounts,
   pedidoIndisponivel,
   releaseSeparacao,
@@ -45,6 +48,7 @@ import {
   type EntregaEmMaosResponse,
   type LiberacaoSupervisor,
   type Order,
+  type PanoramaResponse,
   type QueueCounts,
 } from "../services/orders";
 import { descricaoMesaDesconectada } from "../lib/leitorNativo";
@@ -59,6 +63,8 @@ type Selected = string | null;
 
 /** Intervalo mínimo entre duas recargas da contagem da fila disparadas por evento (ver efeito abaixo). */
 const COUNTS_MIN_MS = 10_000;
+/** Espera antes de repetir o panorama depois de um 503 (foto ainda não pronta no nexus). */
+const PANORAMA_RETRY_503_MS = 5_000;
 
 export function Separacao({ onBack }: Props) {
   const rfid = useRfid();
@@ -114,6 +120,14 @@ export function Separacao({ onBack }: Props) {
    */
   const [redeError, setRedeError] = useState<string | null>(null);
   const recarregarRef = useRef<() => void>(() => {});
+  /**
+   * Panorama "onde estão os pedidos" (uma chamada cobre os dois canais).
+   * `panoramaIndisponivel` = nexus sem a rota (404): nunca mais chama e a tela
+   * fica como era, sem painel nem botão.
+   */
+  const [panorama, setPanorama] = useState<PanoramaResponse | null>(null);
+  const [panoramaIndisponivel, setPanoramaIndisponivel] = useState(false);
+  const [panoramaGeralOpen, setPanoramaGeralOpen] = useState(false);
   /** Pedidos que já são da operadora (lote de outra sessão/estação). */
   const [emAberto, setEmAberto] = useState<Order[]>([]);
   /** Qual lista o diálogo de devolver leva: a chave de UMA lista ou todas. */
@@ -228,6 +242,76 @@ export function Separacao({ onBack }: Props) {
       unsubscribe();
     };
   }, [canal, dataChave]);
+
+  // Panorama: mesma cadência das contagens (throttle com trailing + 60 s), mas
+  // independe do canal — uma chamada só. Erro de rede: fica o último panorama.
+  // Parado enquanto a mesa está aberta (`emMesa`): ninguém vê o painel e toda
+  // estação separando bateria no Nexus a cada `queue.changed`. Ao voltar pra
+  // tela de filas o efeito roda de novo e busca na hora.
+  const emMesa = confirmed !== null;
+  useEffect(() => {
+    if (panoramaIndisponivel || emMesa) return;
+    let alive = true;
+    let morto = false;
+    let seq = 0;
+    let aplicada = 0;
+    const load = () => {
+      if (morto) return;
+      const minha = ++seq;
+      getPanorama()
+        .then((p) => {
+          if (!alive) return;
+          // Resposta velha chegando depois de uma mais nova: descarta.
+          if (minha < aplicada) return;
+          aplicada = minha;
+          if (p === null) {
+            morto = true;
+            setPanoramaIndisponivel(true);
+            setPanorama(null);
+            return;
+          }
+          setPanorama(p);
+        })
+        .catch((e: unknown) => {
+          /* fica o último panorama, sem banner */
+          // 503 `panorama_indisponivel`: o nexus ainda não tem a foto no cache
+          // (partida a frio). Tenta de novo logo, em vez de esperar o próximo
+          // evento ou os 60 s; uma tentativa pendente por vez.
+          if (!alive || !(e instanceof ApiError) || e.status !== 503 || retry503 !== null) return;
+          retry503 = window.setTimeout(() => {
+            retry503 = null;
+            load();
+          }, PANORAMA_RETRY_503_MS);
+        });
+    };
+    let retry503: number | null = null;
+    load();
+    let ultimaEm = Date.now();
+    let pendente: number | null = null;
+    const loadLimitado = () => {
+      const falta = COUNTS_MIN_MS - (Date.now() - ultimaEm);
+      if (falta <= 0) {
+        ultimaEm = Date.now();
+        load();
+        return;
+      }
+      if (pendente !== null) return;
+      pendente = window.setTimeout(() => {
+        pendente = null;
+        ultimaEm = Date.now();
+        load();
+      }, falta);
+    };
+    const unsubscribe = subscribeQueueChanged(loadLimitado);
+    const id = setInterval(loadLimitado, 60_000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+      if (retry503 !== null) clearTimeout(retry503);
+      if (pendente !== null) clearTimeout(pendente);
+      unsubscribe();
+    };
+  }, [panoramaIndisponivel, emMesa]);
 
   // Lote em aberto de antes: app fechado no meio do turno, troca de estação,
   // sessão derrubada. Sem isto os pedidos ficariam reservados e invisíveis pra
@@ -638,6 +722,7 @@ export function Separacao({ onBack }: Props) {
           Você entra em <strong>uma fila por vez</strong>. Cada tamanho tem duas abas —{" "}
           <strong>Puro</strong> (grade única) e <strong>Mistos</strong> (grade mista) — o
           número é quantos pedidos estão prontos agora.
+          {panorama && " Clique numa fila pra ver quem está com os pedidos."}
         </p>
 
         <SeletorDeData
@@ -685,6 +770,11 @@ export function Separacao({ onBack }: Props) {
             <span style={totalHint}>
               {totalFor("puro") + totalFor("mistos")} pedidos no total
             </span>
+          )}
+          {panorama && (
+            <button type="button" style={verTodasLink} onClick={() => setPanoramaGeralOpen(true)}>
+              Ver todas as filas
+            </button>
           )}
         </div>
 
@@ -760,6 +850,16 @@ export function Separacao({ onBack }: Props) {
         </>
         )}
 
+        {panorama && effectiveSelected && !mlDesligada && (
+          <PanoramaDaFila
+            resumo={resumoDaFila(panorama, canal, mode, effectiveSelected, getOperadorSub())}
+            titulo={`${effectiveSelected === SEM_TAMANHO ? "Sem tamanho" : effectiveSelected} · ${mode === "mistos" ? "Mistos" : "Puro"}${canal === "mercado_livre" ? " · Mercado Livre" : ""}`}
+            atualizadoEm={panorama.geradoEm}
+            aviso={dataAtiva || blackOn ? "Conta a fila inteira, sem os filtros da tela" : null}
+            onVerTodas={() => setPanoramaGeralOpen(true)}
+          />
+        )}
+
         <button
           onClick={() =>
             effectiveSelected &&
@@ -789,6 +889,9 @@ export function Separacao({ onBack }: Props) {
           />
         )}
       </main>
+      {panorama && panoramaGeralOpen && (
+        <PanoramaGeralModal panorama={panorama} onClose={() => setPanoramaGeralOpen(false)} />
+      )}
     </div>
   );
 }
@@ -1315,6 +1418,18 @@ const totalHint: CSSProperties = {
   fontFamily: "var(--font-mono)",
   fontSize: 11,
   color: "var(--text-faint)",
+};
+
+const verTodasLink: CSSProperties = {
+  background: "transparent",
+  border: "none",
+  padding: "4px 8px",
+  fontFamily: "inherit",
+  fontSize: 13,
+  fontWeight: 600,
+  color: "var(--text-secondary)",
+  textDecoration: "underline",
+  cursor: "pointer",
 };
 
 const modeTabs: CSSProperties = {
