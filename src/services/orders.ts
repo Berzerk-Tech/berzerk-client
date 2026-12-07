@@ -706,6 +706,46 @@ export function getEntregaEmMaos(): Promise<EntregaEmMaosResponse | null> {
 }
 
 /**
+ * Panorama da Separação ("onde estão os pedidos"): contrato em
+ * `NEXUS_PANORAMA.md`. Uma chamada cobre os dois canais e todas as filas.
+ */
+export type PanoramaOperadora = {
+  /** `sub` do Cognito (compara com o da sessão pra marcar "Você"). */
+  sub: string;
+  nome: string | null;
+  pedidos: number;
+  pecas: number;
+  /** Quantos desses pedidos estão presos em lista impressa. */
+  naLista: number;
+  /** Menor `claimedAt` (ISO) entre esses pedidos. */
+  desde: string | null;
+  /** Números dos pedidos, ordem de claim, no máximo 60. */
+  numeros: string[];
+};
+
+export type PanoramaFila = {
+  canal: CanalSeparacao;
+  modo: "puro" | "mistos";
+  /** Tamanho predominante CRU; `null` = sem tamanho reconhecido. */
+  tamanho: string | null;
+  aguardando: number;
+  operadoras: PanoramaOperadora[];
+};
+
+export type PanoramaResponse = {
+  geradoEm: string;
+  filas: PanoramaFila[];
+};
+
+/** `GET /separacao/panorama`. `null` = nexus sem a rota (404): a tela não mostra o painel. */
+export function getPanorama(): Promise<PanoramaResponse | null> {
+  return apiRequest<PanoramaResponse>("/separacao/panorama").catch((e: unknown) => {
+    if (e instanceof ApiError && e.status === 404) return null;
+    throw e;
+  });
+}
+
+/**
  * Pega UM pedido específico pra mesa da conta logada (`POST /separacao/claim-order`).
  * É o único jeito de pegar um pedido de entrega em mãos: o `/lote` nunca o
  * puxa. O pedido fica `separating` com ela e passa a vir no `meus-pedidos`;
