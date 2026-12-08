@@ -183,7 +183,7 @@ export function PanoramaDaFila({
   resumo: ResumoFila;
   titulo: string;
   atualizadoEm: string | null;
-  /** Frase curta quando o número do card está filtrado (data, BLACK) e o
+  /** Frase curta quando o número do card está filtrado (data) e o
    *  painel não: o panorama é sempre a fila inteira. */
   aviso?: string | null;
   onVerTodas: () => void;

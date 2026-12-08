@@ -73,9 +73,6 @@ import {
 } from "../services/exclusoesGlobais";
 import { getLabelPrinter } from "../services/printerConfig";
 import { mensagemDeImpressao, temImpressora } from "../lib/mensagemImpressao";
-import { carregarBlack, type EstadoBlack } from "../services/black";
-import { itensDaFila, ordenarItens, tamanhosDaFila as tamanhosParaBlack } from "../lib/black";
-import { blackLigado, definirBlack } from "../lib/blackPreferencia";
 import {
   getQueueProducts,
   marcarListaImpressa,
@@ -216,33 +213,6 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, onSalvand
   const [include, setInclude] = useState<string[]>(filters.includeProducts ?? []);
   const [mistos, setMistos] = useState<string[]>(filters.mistosProdutos ?? []);
   const [abaSel, setAba] = useState<Aba>(abaInicial);
-  // Filtro BLACK: o Nexus calcula e marca os pedidos (`GET /separacao/black`); aqui só o
-  // liga/desliga da estação (`lib/blackPreferencia.ts`, gravado ao aplicar) e o resumo desta fila.
-  const [black, setBlack] = useState<boolean>(blackLigado);
-  const [blackEstado, setBlackEstado] = useState<EstadoBlack | null>(null);
-  const tamanhosBlack = useMemo(
-    () => (queue ? tamanhosParaBlack(queue.mode === "total" ? "total" : "normal", queue.sizes ?? [queue.size]) : undefined),
-    [queue],
-  );
-  useEffect(() => {
-    let vivo = true;
-    void carregarBlack(tamanhosBlack).then((e) => {
-      if (vivo) setBlackEstado(e);
-    });
-    return () => {
-      vivo = false;
-    };
-  }, [tamanhosBlack]);
-  const blackDaFila = useMemo(
-    () =>
-      blackEstado?.tipo === "ok" && queue
-        ? ordenarItens(
-            itensDaFila(blackEstado.dados.itens, queue.mode === "total" ? "total" : "normal", queue.sizes ?? [queue.size]),
-          )
-        : [],
-    [blackEstado, queue],
-  );
-  const [blackAberto, setBlackAberto] = useState(false);
   // Exclusão do galpão (servidor). `globais === null` = nexus antigo / ainda carregando.
   const [globais, setGlobais] = useState<ExclusoesGlobais | null>(exclusoesGlobaisIniciais);
   const [globalSel, setGlobalSel] = useState<SelGlobal[]>(() => (exclusoesGlobaisIniciais ? selDeTermos(exclusoesGlobaisIniciais.termos) : []));
@@ -264,7 +234,6 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, onSalvand
   // Recorte da lista "Em falta agora" e o campo do termo digitado à mão (link abaixo da busca).
   const [recorte, setRecorte] = useState<"tamanho" | "meus" | "todos">("tamanho");
   const [manualAberto, setManualAberto] = useState(false);
-  const blackInicial = useRef(black).current;
   const [mudandoNivel, setMudandoNivel] = useState<string | null>(null);
   const [salvando, setSalvando] = useState(false);
   const [erroSalvar, setErroSalvar] = useState<string | null>(null);
@@ -685,10 +654,9 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, onSalvand
     const partes: string[] = [];
     if (entram > 0) partes.push(`${entram} ${entram === 1 ? "entra" : "entram"} em falta`);
     if (voltam > 0) partes.push(`${voltam} ${voltam === 1 ? "volta" : "voltam"} pra fila`);
-    if (black !== blackInicial) partes.push(black ? "o BLACK liga" : "o BLACK desliga");
     if (partes.length === 0) return "Nada mudou.";
     return `Ainda não salvo: ${partes.join(", ")}.`;
-  }, [globalBase, globalSel, exclude, filters.excludeProducts, black, blackInicial]);
+  }, [globalBase, globalSel, exclude, filters.excludeProducts]);
 
   // Termos marcados que NÃO estão na lista atual (persistidos de outra fila,
   // ou digitados à mão) — chips removíveis, senão ficam invisíveis.
@@ -1029,7 +997,6 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, onSalvand
     if (salvando || imprimindoMistos || mudandoNivel !== null) return;
     const prep = await prepararFiltros();
     if (prep) {
-      definirBlack(black);
       onApply(prep.f, prep.extra);
     }
   };
@@ -1329,56 +1296,6 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, onSalvand
                     </div>
                   ))}
                 </GrupoFalta>
-                <div style={blackBox} data-testid="filtro-black">
-                  <div style={globalRow}>
-                    <button
-                      style={globalSw}
-                      onClick={() => setBlack((v) => !v)}
-                      role="switch"
-                      aria-checked={black}
-                      disabled={blackEstado?.tipo === "indisponivel"}
-                      title="BLACK: esconde o que foi vendido além do estoque real"
-                    >
-                      <span style={black ? swTrackOn : swTrackOff} aria-hidden="true">
-                        <span style={black ? swKnobOn : swKnobOff} />
-                      </span>
-                      <strong>BLACK</strong>
-                    </button>
-                    <small style={mistosSmall}>
-                      {blackEstado === null
-                        ? "carregando…"
-                        : blackEstado.tipo === "indisponivel"
-                          ? "indisponível neste servidor"
-                          : blackEstado.tipo === "erro"
-                            ? `não carregou: ${blackEstado.mensagem}`
-                            : !blackEstado.dados.ativo
-                              ? "desligado pela gestão"
-                              : blackEstado.dados.totais.pedidos === 0
-                                ? "nada a esconder nesta fila"
-                                : `${blackEstado.dados.totais.pedidos.toLocaleString("pt-BR")} pedidos fora · ${blackEstado.dados.totais.pecas.toLocaleString("pt-BR")} peças vendidas além do estoque real`}
-                    </small>
-                    {blackEstado?.tipo === "ok" && blackEstado.dados.ativo && blackDaFila.length > 0 && (
-                      <button style={limparBtn} onClick={() => setBlackAberto((v) => !v)}>
-                        {blackAberto ? "Ocultar lista" : "Ver lista"}
-                      </button>
-                    )}
-                  </div>
-                  {blackAberto && blackDaFila.length > 0 && (
-                    <div style={blackLista}>
-                      {blackDaFila.map((i) => (
-                        <div key={i.varianteId} style={blackLinha}>
-                          <span style={{ flex: 1 }}>
-                            {i.produto} - {i.tamanho}
-                          </span>
-                          <span style={mistosSmall}>
-                            subiu {i.subidoNaoRecebido} · site {i.siteAgora} · faltam {i.excedente} · {i.pedidos}{" "}
-                            {i.pedidos === 1 ? "pedido" : "pedidos"}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
               </div>
             </section>
           </div>
@@ -2170,38 +2087,6 @@ const imprimirMistosBtnOff: CSSProperties = { ...imprimirMistosBtn, opacity: 0.6
 // ---- Exclusão do galpão ----
 
 const globalRow: CSSProperties = { display: "flex", alignItems: "center", gap: 12 };
-const blackBox: CSSProperties = {
-  display: "flex",
-  flexDirection: "column",
-  gap: 8,
-  padding: "8px 10px",
-  border: "1px solid var(--border-strong)",
-  borderRadius: 10,
-};
-const blackLista: CSSProperties = { maxHeight: 180, overflowY: "auto", display: "flex", flexDirection: "column", gap: 2 };
-const blackLinha: CSSProperties = { display: "flex", gap: 10, alignItems: "baseline", fontSize: 12 };
-
-const globalSw: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 10,
-  padding: "6px 10px",
-  background: "var(--bg-card)",
-  border: "1px solid var(--border-strong)",
-  borderRadius: 9,
-  color: "var(--text)",
-  fontSize: 12,
-  fontWeight: 800,
-  cursor: "pointer",
-};
-
-const swTrack: CSSProperties = { position: "relative", width: 34, height: 20, borderRadius: 999, flexShrink: 0 };
-const swTrackOn: CSSProperties = { ...swTrack, background: "var(--danger-text)" };
-const swTrackOff: CSSProperties = { ...swTrack, background: "var(--border-strong)" };
-const swKnob: CSSProperties = { position: "absolute", top: 2, width: 16, height: 16, borderRadius: "50%" };
-const swKnobOn: CSSProperties = { ...swKnob, right: 2, background: "#fff" };
-const swKnobOff: CSSProperties = { ...swKnob, left: 2, background: "var(--text-muted)" };
-
 const escolhaBox: CSSProperties = {
   display: "flex",
   alignItems: "center",

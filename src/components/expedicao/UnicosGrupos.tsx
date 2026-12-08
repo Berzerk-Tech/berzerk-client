@@ -30,8 +30,6 @@ import { ImpressoesRecentesDialog } from "./ImpressoesRecentesDialog";
 import { MenuPopover, type ItemMenu } from "../MenuPopover";
 import { planoDaGrade, rotuloPedidos, totalDaGrade, type GradeTamanho } from "../../lib/impressaoManualGrade";
 import { OrderBumpModal } from "./OrderBumpModal";
-import { useBlackLigado } from "../../lib/blackPreferencia";
-import { carregarBlack, type EstadoBlack } from "../../services/black";
 import { lerSemOrderBump, pedidosSemBump, salvarSemOrderBump } from "../../lib/unicosSemBump";
 
 const POLL_MS = 30000;
@@ -109,14 +107,9 @@ export function UnicosGrupos({
   // Deps primitivas: `periodo` pode chegar como objeto novo a cada render do pai.
   const periodoDe = periodo.de;
   const periodoAte = periodo.ate;
-  // BLACK: o mesmo liga/desliga da estação (tela "Escolha a fila"). Ligado, o resumo do servidor
-  // (cache de 60 s) diz se está ativo, e as rotas dos Únicos levam `black` (services/expedicao.ts).
-  const [blackOn, setBlackOn] = useBlackLigado();
-  const [blackEstado, setBlackEstado] = useState<EstadoBlack | null>(null);
   const carregar = useCallback(async () => {
     setCarregando(true);
     try {
-      if (blackOn) setBlackEstado(await carregarBlack());
       const r = await getUnicos(periodoEfetivo({ de: periodoDe, ate: periodoAte }, suportado));
       onSuporte?.(r.periodo !== undefined);
       setDados(r);
@@ -127,7 +120,7 @@ export function UnicosGrupos({
     } finally {
       setCarregando(false);
     }
-  }, [onIndisponivel, periodoDe, periodoAte, suportado, onSuporte, blackOn]);
+  }, [onIndisponivel, periodoDe, periodoAte, suportado, onSuporte]);
 
   useEffect(() => {
     void carregar();
@@ -250,27 +243,6 @@ export function UnicosGrupos({
           <SeletorPeriodo dias={dados?.dias} periodo={periodoEfetivo(periodo, suportado)} suportado={suportado === true} onPeriodo={onPeriodo} />
         )}
         <span style={total}>{dados ? `${dados.totalPedidos ?? 0} pedidos` : ""}</span>
-        <button
-          type="button"
-          style={blackOn ? blackChipOn : blackChip}
-          onClick={() => setBlackOn(!blackOn)}
-          role="switch"
-          aria-checked={blackOn}
-          title={
-            !blackOn
-              ? "Ligar o BLACK: esconde os pedidos vendidos além do estoque real"
-              : blackEstado?.tipo === "indisponivel"
-                ? "BLACK indisponível neste servidor"
-                : blackEstado?.tipo === "erro"
-                  ? `BLACK sem dados: ${blackEstado.mensagem}`
-                  : blackEstado?.tipo === "ok" && !blackEstado.dados.ativo
-                    ? "BLACK desligado pela gestão"
-                    : "BLACK ligado: os pedidos vendidos além do estoque real ficam fora"
-          }
-        >
-          <span style={blackOn ? blackPontoOn : blackPonto} aria-hidden="true" />
-          BLACK
-        </button>
         {impressaoManual && (
           <button
             type="button"
@@ -647,23 +619,6 @@ const buscaInput: CSSProperties = { flex: 1, padding: "10px 14px", background: "
 const diaInput: CSSProperties = { padding: "9px 10px", background: "var(--bg-input)", border: "1px solid var(--border)", borderRadius: 10, color: "var(--text)", fontSize: 14, fontWeight: 700 };
 const diaRotulo: CSSProperties = { display: "flex", alignItems: "center", gap: 6, color: "var(--text-secondary)", fontSize: 13, fontWeight: 700 };
 const total: CSSProperties = { color: "var(--text-secondary)", fontSize: 13, fontWeight: 700 };
-const blackChip: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 6,
-  background: "transparent",
-  color: "var(--text-dim, var(--text))",
-  border: "1px solid var(--border, #444)",
-  borderRadius: 6,
-  padding: "4px 10px",
-  fontSize: 12,
-  fontWeight: 600,
-  cursor: "pointer",
-  whiteSpace: "nowrap",
-};
-const blackChipOn: CSSProperties = { ...blackChip, background: "var(--text)", color: "var(--bg-card)", borderColor: "var(--text)" };
-const blackPonto: CSSProperties = { width: 7, height: 7, borderRadius: 999, background: "var(--text-muted)" };
-const blackPontoOn: CSSProperties = { ...blackPonto, background: "#2ecc71" };
 const atualizarBtn: CSSProperties = { padding: "9px 14px", background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: 10, color: "var(--text)", fontWeight: 700, cursor: "pointer" };
 const bumpBtn: CSSProperties = { padding: "9px 14px", background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: 10, color: "var(--text)", fontWeight: 700, cursor: "pointer", maxWidth: 280, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
 const bumpBtnLigado: CSSProperties = { ...bumpBtn, background: "var(--info-bg, #dbeafe)", color: "var(--info-text, #1d4ed8)", border: "1px solid var(--info-text, #1d4ed8)" };

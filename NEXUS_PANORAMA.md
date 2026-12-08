@@ -12,7 +12,7 @@ Ordem de deploy: **API primeiro, client depois**, mas não quebra na ordem inver
 
 - Sem query, sem body. **Uma chamada devolve todas as filas dos dois canais.**
 - Permissão: a mesma de `GET /separacao/queues` (toda operadora com acesso à Separação vê; não é tela de supervisor).
-- Não aceita filtros (data da seleção, BLACK, produto): é a foto real do chão, independente do filtro que cada mesa está usando. O client avisa no painel quando o número do card está filtrado.
+- Não aceita filtros (data da seleção, produto): é a foto real do chão, independente do filtro que cada mesa está usando. O client avisa no painel quando o número do card está filtrado.
 
 ```ts
 type PanoramaResponse = {

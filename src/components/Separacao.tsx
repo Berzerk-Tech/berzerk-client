@@ -19,9 +19,6 @@ import { ApiError } from "../lib/api";
 import { getOperadorSub } from "../lib/operador";
 import { QUEUES, SEM_TAMANHO, queueFor, type Queue } from "../lib/filas";
 import { subscribeQueueChanged } from "../lib/realtime";
-import { useBlackLigado } from "../lib/blackPreferencia";
-import { blackAtivoEmCache, carregarBlack, type EstadoBlack } from "../services/black";
-import { BlackLotesModal } from "./BlackLotesModal";
 import { hojeSP } from "./PickingFiltersModal";
 import {
   filtrosDaData,
@@ -104,14 +101,6 @@ export function Separacao({ onBack }: Props) {
   const confirmedRef = useRef(confirmed);
   confirmedRef.current = confirmed;
   const [counts, setCounts] = useState<QueueCounts | null>(null);
-  // Filtro BLACK: o Nexus calcula; a estação só liga/desliga. Ligado (e o servidor
-  // `ativo`), a contagem pede `black=1` na MESMA chamada de `/separacao/queues`.
-  const [blackOn, setBlackOn] = useBlackLigado();
-  const blackOnRef = useRef(blackOn);
-  blackOnRef.current = blackOn;
-  const [verLotesBlack, setVerLotesBlack] = useState(false);
-  const [blackEstado, setBlackEstado] = useState<EstadoBlack | null>(null);
-  const podeVerLotes = blackEstado?.tipo === "ok" && blackEstado.dados.podeVerLotes === true;
   const [authError, setAuthError] = useState<string | null>(null);
   /**
    * API fora do ar / rede / 5xx: sem isto a tela mostrava "0 pedidos" e a
@@ -163,18 +152,7 @@ export function Separacao({ onBack }: Props) {
     setMlDesligada(false);
     const load = () => {
       // Data da seleção (se houver, e só do dia em que foi escolhida): sem ela, a chamada é a de sempre.
-      // BLACK: o resumo (cache de 60 s) diz se o servidor está `ativo`; a contagem é UMA chamada.
-      const antes: Promise<unknown> = blackOnRef.current
-        ? carregarBlack().then((e) => {
-            if (alive) setBlackEstado(e);
-          })
-        : Promise.resolve();
-      antes
-        .then(() => {
-          const black = blackOnRef.current && blackAtivoEmCache();
-          const base = filtrosDaData(dataRef.current);
-          return getQueueCounts(black ? { ...base, black: true } : base, canal);
-        })
+      getQueueCounts(filtrosDaData(dataRef.current), canal)
         .then((c) => {
           if (!alive) return;
           setCounts(c);
@@ -778,46 +756,6 @@ export function Separacao({ onBack }: Props) {
           )}
         </div>
 
-        <div style={blackRow}>
-          <div style={blackBotoes}>
-            <button
-              onClick={() => {
-                const v = !blackOn;
-                setBlackOn(v);
-                setCounts(null);
-                // Recarrega já com (ou sem) o BLACK.
-                setTimeout(() => recarregarRef.current(), 0);
-              }}
-              style={blackOn ? blackChipOn : blackChip}
-              role="switch"
-              aria-checked={blackOn}
-              title="Esconde os pedidos vendidos além do estoque real (peças subidas no site e ainda não recebidas)"
-            >
-              <span style={blackOn ? blackPontoOn : blackPonto} aria-hidden="true" />
-              BLACK
-            </button>
-            {blackOn && podeVerLotes && (
-              <button style={blackChip} onClick={() => setVerLotesBlack(true)}>
-                Ver lotes
-              </button>
-            )}
-          </div>
-          {blackOn && blackEstado && (
-            <span style={totalHint}>
-              {blackEstado.tipo === "indisponivel"
-                ? "BLACK indisponível neste servidor"
-                : blackEstado.tipo === "erro"
-                  ? `BLACK sem dados: ${blackEstado.mensagem}`
-                  : !blackEstado.dados.ativo
-                    ? "BLACK desligado pela gestão"
-                    : `${blackEstado.dados.totais.pedidos.toLocaleString("pt-BR")} pedidos fora pelo BLACK`}
-            </span>
-          )}
-          {verLotesBlack && (
-            <BlackLotesModal onClose={() => setVerLotesBlack(false)} />
-          )}
-        </div>
-
         {mlDesligada ? (
           <div style={mesaDownBanner}>Fila Mercado Livre ainda não liberada no Nexus</div>
         ) : (
@@ -855,7 +793,7 @@ export function Separacao({ onBack }: Props) {
             resumo={resumoDaFila(panorama, canal, mode, effectiveSelected, getOperadorSub())}
             titulo={`${effectiveSelected === SEM_TAMANHO ? "Sem tamanho" : effectiveSelected} · ${mode === "mistos" ? "Mistos" : "Puro"}${canal === "mercado_livre" ? " · Mercado Livre" : ""}`}
             atualizadoEm={panorama.geradoEm}
-            aviso={dataAtiva || blackOn ? "Conta a fila inteira, sem os filtros da tela" : null}
+            aviso={dataAtiva ? "Conta a fila inteira, sem os filtros da tela" : null}
             onVerTodas={() => setPanoramaGeralOpen(true)}
           />
         )}
@@ -1396,24 +1334,6 @@ const tabsRow: CSSProperties = {
   gap: 8,
 };
 
-const blackRow: CSSProperties = { display: "flex", flexDirection: "column", alignItems: "center", gap: 6 };
-const blackBotoes: CSSProperties = { display: "inline-flex", gap: 6 };
-const blackChip: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 6,
-  background: "transparent",
-  color: "var(--text-dim, var(--text))",
-  border: "1px solid var(--border, #444)",
-  borderRadius: 6,
-  padding: "4px 10px",
-  fontSize: 12,
-  fontWeight: 600,
-  cursor: "pointer",
-};
-const blackChipOn: CSSProperties = { ...blackChip, background: "var(--text)", color: "var(--bg-card)", borderColor: "var(--text)" };
-const blackPonto: CSSProperties = { width: 7, height: 7, borderRadius: 999, background: "var(--text-muted)" };
-const blackPontoOn: CSSProperties = { ...blackPonto, background: "#2ecc71" };
 const totalHint: CSSProperties = {
   fontFamily: "var(--font-mono)",
   fontSize: 11,
