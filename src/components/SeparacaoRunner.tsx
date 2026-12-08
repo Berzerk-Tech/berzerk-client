@@ -26,7 +26,7 @@ import { beepError, beepOk } from "../lib/beep";
 import { fmtDataHora } from "../lib/datas";
 import { ordenarPorTamanho } from "../lib/tamanhos";
 import { AVISO_PEDIDO_SAIU, proximoPedidoAposRefresh } from "../lib/pedidoFixo";
-import { proximoDepoisDe } from "../lib/proximoDaMesa";
+import { deixadosAoClicar, proximoDepoisDe } from "../lib/proximoDaMesa";
 import { LARGURA_CARD, imagemRedimensionada, miniatura } from "../lib/imagens";
 import { subscribeEventos } from "../lib/realtime";
 import {
@@ -719,6 +719,9 @@ export function SeparacaoRunner({
    *  podado a cada `puxarLote` pro Set não virar o histórico do turno. */
   const iniciadosRef = useRef<Set<string>>(new Set());
 
+  /** Pedidos que ela pulou de propósito ao clicar num mais abaixo (ver `lib/proximoDaMesa`). */
+  const deixadosRef = useRef<Set<string>>(new Set());
+
   const candidatosDepoisDe = useCallback((id: string): string[] => {
     const seq = sequenciaRef.current;
     const i = seq.indexOf(id);
@@ -848,7 +851,6 @@ export function SeparacaoRunner({
         if (orders.some((o) => !!o.listaEm)) presaNaListaRef.current = true;
         // Ordem de tentativa capturada ANTES de o lote ser substituído — a
         // sequência nova já não sabe onde o pedido concluído estava.
-        const sequenciaAntes = opts?.depoisDe ? [...sequenciaRef.current] : [];
         setLote(orders);
         loteRef.current = orders;
         // Pulado que saiu do lote (concluído por ela, devolvido, redistribuído)
@@ -901,14 +903,19 @@ export function SeparacaoRunner({
             ? orders.filter((o) => new Set(novos ?? []).has(o.id) && !o.listaEm && !o.entregaEmMaos)
             : undefined;
         }
+        const depoisDoQueSaiu = opts?.depoisDe
+          ? proximoDepoisDe(deixadosRef.current, opts.depoisDe, visiveisAgora)
+          : null;
         const proximo =
           (inicial ? orders.find((o) => o.id === inicial.id) : undefined) ??
           (decisao.tipo === "manter" ? decisao.pedido : undefined) ??
           // Segue em frente a partir do que saiu, pela lista NOVA: pedido que
           // chegou agora (mais antigo, vindo de outra mesa) entra na vez.
-          (opts?.depoisDe ? proximoDepoisDe(sequenciaAntes, opts.depoisDe, visiveisAgora) : undefined) ??
+          depoisDoQueSaiu?.pedido ??
           visiveisAgora[0] ??
           null;
+        // Deu a volta (só sobravam os que ela tinha pulado): a marca recomeça.
+        if (depoisDoQueSaiu?.voltou) deixadosRef.current = new Set();
         if (proximo?.id !== atual?.id) resetLeitura();
         setOrder(proximo);
         setPhase(proximo ? "separating" : "empty");
@@ -943,7 +950,7 @@ export function SeparacaoRunner({
         }
       }
     },
-    [queue.mode, queue.sizes, resetLeitura, showNotice, candidatosDepoisDe, setPedidoSaiu],
+    [queue.mode, queue.sizes, resetLeitura, showNotice, setPedidoSaiu],
   );
 
 
@@ -1250,6 +1257,8 @@ export function SeparacaoRunner({
   const selecionarPedido = useCallback(
     (alvo: Order) => {
       if (completing || orderRef.current?.id === alvo.id) return;
+      // O que estava acima do pedido que ela escolheu fica pra depois.
+      deixadosRef.current = deixadosAoClicar(sequenciaRef.current, alvo.id);
       resetLeitura();
       setOrder(alvo);
       setPhase("separating");
