@@ -7,7 +7,6 @@ import { miniaturaLeve } from "../../lib/imagens";
 import { SeloVariante } from "../SeloVariante";
 import { filtrarPorPeriodo, PERIODO_VAZIO, periodoVazio, rotuloPeriodo, type PeriodoUnicos, rotuloGrupo, rotuloTipo, selecaoAposRecarga, tipoBaseDoProduto, type GrupoEscolhido } from "../../lib/unicosExpedicao";
 import { getUnicosPedidos, type UnicoPedido } from "../../services/expedicao";
-import { useBlackLigado } from "../../lib/blackPreferencia";
 
 const POLL_MS = 30000;
 
@@ -82,8 +81,6 @@ export function UnicosFila({
   // Deps primitivas: o pai pode passar um objeto novo a cada render sem mudar o período.
   const periodoDe = periodo.de;
   const periodoAte = periodo.ate;
-  // Ligar/desligar o BLACK recarrega a lista (a rota leva `black` pelo services/expedicao.ts).
-  const [blackOn] = useBlackLigado();
   const carregar = useCallback(async () => {
     const per: PeriodoUnicos = { de: periodoDe, ate: periodoAte };
     try {
@@ -103,7 +100,7 @@ export function UnicosFila({
     } catch {
       setErro(true);
     }
-  }, [grupo.estampa, grupo.tamanho, grupo.cor, periodoDe, periodoAte, blackOn]);
+  }, [grupo.estampa, grupo.tamanho, grupo.cor, periodoDe, periodoAte]);
 
   useEffect(() => {
     void carregar();

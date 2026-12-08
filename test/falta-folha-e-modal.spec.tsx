@@ -181,12 +181,4 @@ describe("aba Exclusão em duas colunas", () => {
     fireEvent.click(screen.getByRole("button", { name: /Não achou\? Tirar tudo que contém/ }));
     expect(screen.getByPlaceholderText(/Adicionar termo manual/)).toBeTruthy();
   });
-
-  it("BLACK segue na tela, recolhido na coluna da direita", async () => {
-    getExclusoesGlobais.mockResolvedValue(galpao([]));
-    render(<PickingFiltersModal {...props} queue={QUEUE} />);
-    const black = await screen.findByTestId("filtro-black");
-    expect(within(black).getByRole("switch")).toBeTruthy();
-    expect(screen.getByTestId("lista-galpao").contains(black)).toBe(true);
-  });
 });
