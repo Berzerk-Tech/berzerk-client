@@ -26,6 +26,7 @@ import { beepError, beepOk } from "../lib/beep";
 import { fmtDataHora } from "../lib/datas";
 import { ordenarPorTamanho } from "../lib/tamanhos";
 import { AVISO_PEDIDO_SAIU, proximoPedidoAposRefresh } from "../lib/pedidoFixo";
+import { proximoDepoisDe } from "../lib/proximoDaMesa";
 import { LARGURA_CARD, imagemRedimensionada, miniatura } from "../lib/imagens";
 import { subscribeEventos } from "../lib/realtime";
 import {
@@ -847,7 +848,7 @@ export function SeparacaoRunner({
         if (orders.some((o) => !!o.listaEm)) presaNaListaRef.current = true;
         // Ordem de tentativa capturada ANTES de o lote ser substituído — a
         // sequência nova já não sabe onde o pedido concluído estava.
-        const candidatos = opts?.depoisDe ? candidatosDepoisDe(opts.depoisDe) : [];
+        const sequenciaAntes = opts?.depoisDe ? [...sequenciaRef.current] : [];
         setLote(orders);
         loteRef.current = orders;
         // Pulado que saiu do lote (concluído por ela, devolvido, redistribuído)
@@ -903,7 +904,9 @@ export function SeparacaoRunner({
         const proximo =
           (inicial ? orders.find((o) => o.id === inicial.id) : undefined) ??
           (decisao.tipo === "manter" ? decisao.pedido : undefined) ??
-          candidatos.map((id) => visiveisAgora.find((o) => o.id === id)).find(Boolean) ??
+          // Segue em frente a partir do que saiu, pela lista NOVA: pedido que
+          // chegou agora (mais antigo, vindo de outra mesa) entra na vez.
+          (opts?.depoisDe ? proximoDepoisDe(sequenciaAntes, opts.depoisDe, visiveisAgora) : undefined) ??
           visiveisAgora[0] ??
           null;
         if (proximo?.id !== atual?.id) resetLeitura();
@@ -2553,6 +2556,7 @@ export function SeparacaoRunner({
           onVerTodasAsDatas={() => aplicarFiltros({ ...filters, dateFrom: undefined, dateTo: undefined })}
           restantes={restantes}
           atualId={order?.id ?? null}
+          carregando={phase === "loading"}
           filters={filtrosLocais}
           data={dataSel}
           datasDoLote={datasDoLoteDela}
@@ -3139,7 +3143,10 @@ function LoteSidebar({
   nEmFalta,
   onDevolverEmFalta,
   devolvendoFalta,
+  carregando,
 }: {
+  /** Lote ainda vindo do servidor: a lista vazia diz "carregando", não "lote vazio". */
+  carregando?: boolean;
   queue: { mode: SeparationMode; size: string; sizes: string[]; canal?: CanalSeparacao };
   /** JÁ na ordem local e JÁ filtrado — a sidebar não recorta nada por conta. */
   lote: Order[];
@@ -3228,7 +3235,9 @@ function LoteSidebar({
           <span style={sidebarCount}>
             {presaEmListas && totalListas !== null
               ? `${pendentesListas}/${totalListas} pendentes`
-              : `${lote.length} ${lote.length === 1 ? "pedido" : "pedidos"}`}
+              : carregando && lote.length === 0
+                ? "carregando…"
+                : `${lote.length} ${lote.length === 1 ? "pedido" : "pedidos"}`}
           </span>
           {comLista > 0 && (
             <span style={listaChip} title="Lista de picking impressa — estes pedidos ficam reservados">
@@ -3375,7 +3384,7 @@ function LoteSidebar({
         ))}
         {visiveis.length === 0 && (
           <span style={sidebarEmpty}>
-            {termo ? "Nada encontrado no seu lote." : "Lote vazio."}
+            {termo ? "Nada encontrado no seu lote." : carregando ? "Carregando seus pedidos…" : "Lote vazio."}
           </span>
         )}
       </div>
@@ -5197,19 +5206,31 @@ const mistosMini: CSSProperties = {
 };
 
 
+/** Quadro da foto SEMPRE quadrado. A foto fica solta por cima (`absolute`):
+ *  como item de flex em coluna, o quadro tinha altura mínima = altura natural
+ *  da imagem, e foto em retrato esticava o quadro (08/12: cada card com a foto
+ *  de um tamanho). */
 const cardImageWrap: CSSProperties = {
   position: "relative",
+  flex: "0 0 auto",
+  width: "100%",
   aspectRatio: "1",
+  minHeight: 0,
+  overflow: "hidden",
   background: "var(--bg-elevated)",
 };
 
 /** Caixa da foto — o corte (cover / metade da composição) é do `FotoPeca`. */
 const cardImage: CSSProperties = {
+  position: "absolute",
+  inset: 0,
   width: "100%",
   height: "100%",
 };
 
 const cardImageEmpty: CSSProperties = {
+  position: "absolute",
+  inset: 0,
   width: "100%",
   height: "100%",
   display: "flex",
@@ -5266,17 +5287,24 @@ const cardBody: CSSProperties = {
   flexDirection: "column",
   gap: 8,
   padding: "10px 12px 12px",
+  flex: "1 1 auto",
 };
 
+/** Duas linhas fixas: nome curto ou comprido, EAN e "Faltou" ficam na mesma altura em todos os cards. */
 const cardName: CSSProperties = {
   fontSize: 14,
   fontWeight: 600,
   color: "var(--text)",
   lineHeight: 1.3,
-  minHeight: 36,
+  height: 37,
+  display: "-webkit-box",
+  WebkitLineClamp: 2,
+  WebkitBoxOrient: "vertical",
+  overflow: "hidden",
 };
 
 const cardFooter: CSSProperties = {
+  marginTop: "auto",
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
@@ -5632,6 +5660,7 @@ const cardBodyDense: CSSProperties = {
   flexDirection: "column",
   gap: 3,
   padding: "6px 10px 8px",
+  flex: "1 1 auto",
 };
 
 const cardNameDense: CSSProperties = {
@@ -5639,7 +5668,7 @@ const cardNameDense: CSSProperties = {
   fontWeight: 600,
   color: "var(--text)",
   lineHeight: 1.25,
-  minHeight: 0,
+  height: 30,
   overflow: "hidden",
   display: "-webkit-box",
   WebkitLineClamp: 2,
