@@ -62,3 +62,53 @@ export function decodeSgtin96(epc: string): string | null {
   const body = (indicator + company + rest).slice(0, 13);
   return body + checkDigit(body); // GTIN-14
 }
+
+const SERIAL_BITS = 38n;
+/** Faixa reservada a teste: os seriais da iTAG são sequenciais e pequenos (ex.: 0x306C). */
+export const SERIAL_TESTE_MIN = 1n << 37n;
+
+/**
+ * Inverso exato de `decodeSgtin96`: monta o EPC SGTIN-96 (24 hex) a partir do
+ * EAN-13. Mesma convenção do decode: partição 5 (prefixo de empresa de 7
+ * dígitos em 24 bits, referência de item de 6 dígitos em 20 bits), indicador 0,
+ * e só os 12 primeiros dígitos do EAN entram (o 13º, o verificador, não é
+ * gravado; o decode o recalcula). Header 0x30, filtro de 3 bits, serial de 38.
+ */
+export function encodeSgtin96(p: {
+  ean13: string;
+  serial: bigint | number;
+  filtro?: number;
+}): string {
+  const ean = p.ean13.trim();
+  if (!/^\d{13}$/.test(ean)) throw new Error("O EAN precisa ter 13 dígitos.");
+  const filtro = p.filtro ?? 1;
+  if (!Number.isInteger(filtro) || filtro < 0 || filtro > 7) {
+    throw new Error("Filtro fora de 0 a 7.");
+  }
+  if (typeof p.serial === "number" && !Number.isSafeInteger(p.serial)) {
+    throw new Error("Serial inválido.");
+  }
+  const serial = BigInt(p.serial);
+  if (serial < 0n || serial >= 1n << SERIAL_BITS) {
+    throw new Error("Serial fora de 0 a 2^38 - 1.");
+  }
+  const partition = 5;
+  const [cpBits, cpDigits, irBits] = PARTITIONS[partition];
+  const company = BigInt(ean.slice(0, cpDigits));
+  const itemRef = BigInt("0" + ean.slice(cpDigits, 12)); // indicador 0 + 5 dígitos
+  let v = 0x30n;
+  v = (v << 3n) | BigInt(filtro);
+  v = (v << 3n) | BigInt(partition);
+  v = (v << BigInt(cpBits)) | company;
+  v = (v << BigInt(irBits)) | itemRef;
+  v = (v << SERIAL_BITS) | serial;
+  return v.toString(16).toUpperCase().padStart(24, "0");
+}
+
+/** Serial aleatório na faixa de teste (>= 2^37), em 38 bits. */
+export function serialDeTeste(): bigint {
+  const b = new Uint32Array(2);
+  crypto.getRandomValues(b);
+  const baixo37 = ((BigInt(b[1]) << 32n) | BigInt(b[0])) & (SERIAL_TESTE_MIN - 1n);
+  return SERIAL_TESTE_MIN | baixo37;
+}

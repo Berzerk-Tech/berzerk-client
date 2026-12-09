@@ -1,6 +1,6 @@
 [package]
 name = "berzerk-client"
-version = "0.10.16"
+version = "0.10.17"
 description = "Berzerk Client — estação industrial de etiquetagem e expedição"
 authors = ["Berzerk Tech"]
 edition = "2021"
@@ -45,3 +45,8 @@ dirs = "6"
 keyring = "4"
 p256 = { version = "0.14", features = ["ecdsa", "pkcs8", "std"] }
 keyring-core = "1"
+
+# Impressão RAW pelo spooler do Windows (impressora_rfid.rs, destino `fila:`).
+# windows-sys 0.61 já está na árvore do tauri; só as features mínimas de Printing.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Printing"] }

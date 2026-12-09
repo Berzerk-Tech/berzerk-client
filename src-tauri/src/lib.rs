@@ -2,11 +2,13 @@ mod dispositivo;
 mod gpu_prefs;
 mod gx_protocolo;
 mod itag_client;
+mod impressora_rfid;
 mod itag_iprint;
 mod leitor_nativo;
 mod oauth_loopback;
 mod printing;
 mod rfid_usb;
+mod tm_protocolo;
 mod usb_devices;
 
 use tauri::Manager;
@@ -77,6 +79,8 @@ pub fn run() {
             itag_client::itag_reinventory,
             leitor_nativo::leitor_nativo_status,
             leitor_nativo::leitor_nativo_definir_potencia,
+            impressora_rfid::impressora_rfid_montar_zpl,
+            impressora_rfid::impressora_rfid_enviar,
             itag_iprint::itag_iprint_ping,
             itag_iprint::itag_iprint_gerar_rfid,
             itag_iprint::itag_iprint_query_inventory,
