@@ -16,7 +16,9 @@ export type ThermalPrinter = {
 
 export type RfidReader = {
   name: string;
-  /** URL base do serviço WCF REST do iTAG Monitor (default http://localhost:9093). */
+  /** URL base do serviço WCF REST do iTAG Monitor (default http://localhost:9093).
+   *  Também aceita o leitor nativo do Client: `nativo` (USB), `nativo:COM5` (serial),
+   *  `nativo:hexapad` ou `nativo:hexapad:COM5` (mesa Acura HexaPad-10). Ver lib/leitorNativo.ts. */
   itagHost: string;
   /** Modo de operação. WebSocket (9098) foi aposentado (2026-07-30): o iTAG
    *  Monitor da fábrica roda com "Método Execução: Monitor Web Service WCF",
