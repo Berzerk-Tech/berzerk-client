@@ -341,7 +341,9 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, onSalvand
     return mesclarProdutos(queue.mode, daFila ?? [], doLote);
   }, [queue, daFila, doLote]);
 
-  const comGlobal = globais !== null;
+  // `ativa === false` (Nexus 12/2026): a lista do galpão está desligada, a aba vira só o filtro LOCAL desta estação.
+  const globalDesligada = globais?.ativa === false;
+  const comGlobal = globais !== null && !globalDesligada;
   const aceitaTamanho = globais?.aceitaTamanho === true;
   // Só a supervisão edita a lista do galpão (`podeEditar === false`): a lista segue visível, sem controles.
   const globalSoLeitura = globais?.podeEditar === false;
@@ -1096,6 +1098,11 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, onSalvand
                     Tentar de novo
                   </button>
                 </div>
+              )}
+              {globalDesligada && (
+                <small style={mistosSmall} data-testid="global-desligada">
+                  O que você marcar aqui esconde a peça só nesta estação. Os pedidos continuam na fila das outras.
+                </small>
               )}
               {comGlobal && globalSoLeitura && (
                 <small style={mistosSmall} data-testid="global-so-leitura">
