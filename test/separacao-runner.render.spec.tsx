@@ -272,7 +272,8 @@ describe("SeparacaoRunner — Filtro Mistos", () => {
 
     expect(screen.getByText(/^1 oculto:/)).toBeTruthy();
     expect(screen.getByText("Filtro Mistos ativo")).toBeTruthy();
-    expect(screen.getByText("Filtros (1)")).toBeTruthy();
+    // Separadora não tem botão de filtro (12/2026: só a supervisão filtra, pro galpão).
+    expect(screen.queryByRole("button", { name: /^Filtros?( \(\d+\))?$/ })).toBeNull();
     expect(screen.getByText("FILTRO MISTOS")).toBeTruthy();
     expect(document.body.textContent).toContain("saem do Filtro Mistos");
   });
@@ -367,7 +368,7 @@ describe("SeparacaoRunner — Filtro Mistos: fallback de tamanho e corpo do clai
     expect(filters.mistosProdutos).toBeUndefined();
   });
 
-  it("com global [Moletom] carregada, o claim leva só o local em excludeProducts (o nexus une sozinho)", async () => {
+  it("Exclusão LOCAL salva de antes é ignorada (12/2026): o claim não leva excludeProducts; a global o nexus une sozinho", async () => {
     getExclusoesGlobais.mockResolvedValue({
       termos: [{ id: "1", termo: "Moletom", criadoPor: null, criadoEm: null }],
       atualizadoEm: "2026-11-04T12:00:00.000Z",
@@ -377,7 +378,7 @@ describe("SeparacaoRunner — Filtro Mistos: fallback de tamanho e corpo do clai
     await montarRunner(QUEUE);
     const todas = claimLote.mock.calls.map((c) => c[0].filters?.excludeProducts);
     expect(todas.length).toBeGreaterThan(0);
-    for (const e of todas) expect(e).toEqual(["Calça"]);
+    for (const e of todas) expect(e).toBeUndefined();
   });
 });
 
@@ -396,7 +397,27 @@ describe("SeparacaoRunner — exclusão do galpão", () => {
     getExclusoesGlobais.mockReset().mockResolvedValue(null);
   });
 
-  it("termo global esconde o pedido do lote (1 oculto) e conta no chip Filtros", async () => {
+  it("supervisão (separacao:manage) vê o botão Filtro com a contagem do galpão", async () => {
+    getMe.mockReset().mockResolvedValue({
+      actorId: "sup-1",
+      email: "supervisao@berzerk.com.br",
+      permissions: ["separacao:operate", "separacao:manage"],
+      liberacaoSupervisorAtiva: true,
+    });
+    getExclusoesGlobais.mockResolvedValue({
+      termos: [{ id: "1", termo: "Moletom", criadoPor: "Stefhany", criadoEm: null }],
+      atualizadoEm: "2026-11-04T12:00:00.000Z",
+    });
+    claimLote.mockReset().mockResolvedValue({ orders: [pedido(2)], fila: { restantes: 0 } });
+    render(
+      <SeparacaoRunner title="Separação" kicker="Fila M — Puro" emptyHint="Fila vazia" queue={QUEUE} onBack={() => {}} />,
+    );
+    for (let i = 0; i < 12; i++) await act(async () => { await Promise.resolve(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 60)); });
+    expect(screen.getByRole("button", { name: "Filtro (1)" })).toBeTruthy();
+  });
+
+  it("termo global esconde o pedido do lote (1 oculto); separadora não tem botão de filtro", async () => {
     getExclusoesGlobais.mockResolvedValue({
       termos: [{ id: "1", termo: "Moletom", criadoPor: "Stefhany", criadoEm: null }],
       atualizadoEm: "2026-11-04T12:00:00.000Z",
@@ -417,6 +438,6 @@ describe("SeparacaoRunner — exclusão do galpão", () => {
     for (let i = 0; i < 12; i++) await act(async () => { await Promise.resolve(); });
     await act(async () => { await new Promise((r) => setTimeout(r, 60)); });
     expect(screen.getByText(/1 oculto:/)).toBeTruthy();
-    expect(screen.getByText("Filtros (1)")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Filtros?( \(\d+\))?$/ })).toBeNull();
   });
 });

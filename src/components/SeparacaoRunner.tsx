@@ -89,6 +89,8 @@ import { avisoDevolvidosPorFiltro, contarOcultos, diaDeEmissao, partesDosOcultos
 import { conhecidosDoLote, mesclarLote, podeSerParcial } from "../lib/loteParcial";
 import { mesclarFiltrosIniciais, type DataDaSelecao } from "../lib/dataDaSelecao";
 import { PickingFiltersModal, emptyFilters, loadFilters, saveFilters, type Aba } from "./PickingFiltersModal";
+import { FiltroGalpaoModal } from "./FiltroGalpaoModal";
+import { podeFiltrarGalpao } from "../lib/filtroGalpao";
 import { chaveMisto, ordenarLoteMistos, pedidoMistoDoLote, produtosJaTirados } from "../lib/mistos";
 import { motivoDaFalhaDoLote, prepararFiltroDaNovaLista, reservarComRollback, type ReservaMistosResultado } from "../lib/reservaMistos";
 import { ApiError } from "../lib/api";
@@ -359,6 +361,16 @@ function uniaoTermos(...listas: (string[] | undefined)[]): string[] {
  * aceita no máximo 100 termos (galpão com 70 + estação com 35 → 400 no lote
  * e a mesa parava; revisão 04/11).
  */
+/**
+ * Filtro do galpão (12/2026): Exclusão e Adição LOCAIS saíram (só a supervisão filtra, e pro galpão inteiro).
+ * O que ficou salvo na estação de antes é ignorado; data, Mistos e "só únicos" seguem.
+ */
+function semFiltroDeProduto(f: QueueFilters): QueueFilters {
+  if (!f.includeProducts?.length && !f.excludeProducts?.length) return f;
+  const { includeProducts: _i, excludeProducts: _e, ...resto } = f;
+  return resto;
+}
+
 function comGlobais(f: QueueFilters, globais: string[]): QueueFilters {
   if (globais.length === 0) return f;
   return { ...f, excludeProducts: uniaoTermos(f.excludeProducts, globais) };
@@ -569,7 +581,7 @@ export function SeparacaoRunner({
   // que ela veio separar); nada é gravado até ela aplicar um.
   const [filters, setFilters] = useState<QueueFilters>(() => {
     if (pedidoInicial) return emptyFilters();
-    const salvos = loadFilters(queue.mode, queue.size, queue.canal);
+    const salvos = semFiltroDeProduto(loadFilters(queue.mode, queue.size, queue.canal));
     const iniciais = mesclarFiltrosIniciais(salvos, dataInicial);
     // Data vinda da seleção vira o filtro salvo da fila (carimbo de hoje).
     if (iniciais !== salvos) saveFilters(queue.mode, queue.size, iniciais, queue.canal);
@@ -954,6 +966,7 @@ export function SeparacaoRunner({
     getMe()
       .then((me) => {
         if (alive) setExigirSupervisor(me.liberacaoSupervisorAtiva ?? true);
+        if (alive) setPodeFiltrar(podeFiltrarGalpao(me.permissions));
       })
       .catch(() => {
         /* padrão seguro já está no state */
@@ -1720,6 +1733,9 @@ export function SeparacaoRunner({
     void vigiarListas();
   }, [lote.length, vigiarListas]);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  // Filtro do galpão: só curadoria/admin (vem do `/me`); a separadora não tem botão de filtro.
+  const [galpaoOpen, setGalpaoOpen] = useState(false);
+  const [podeFiltrar, setPodeFiltrar] = useState(false);
   /** Aba com que o Filtro Inteligente abre (o indicador da sidebar abre em "mistos"). */
   const [filtersAba, setFiltersAba] = useState<Aba>("exclusao");
   /** produto → imagem dos marcados no Filtro Mistos (vem do modal ao aplicar). */
@@ -2408,15 +2424,11 @@ export function SeparacaoRunner({
         {queue.mode === "total" && !pedidoInicial && (
           <SeletorQuantidadeMistos valor={quantidadeMistos} onChange={setQuantidadeMistos} semLimite={semLimiteMistos} />
         )}
-        <button
-          style={topBarBtn}
-          onClick={() => {
-            setFiltersAba("exclusao");
-            setFiltersOpen(true);
-          }}
-        >
-          Filtros{filtrosAtivos > 0 ? ` (${filtrosAtivos})` : ""}
-        </button>
+        {podeFiltrar && (
+          <button style={topBarBtn} onClick={() => setGalpaoOpen(true)}>
+            Filtro{termosDoGalpao.length > 0 ? ` (${termosDoGalpao.length})` : ""}
+          </button>
+        )}
         <button style={topBarBtn} onClick={() => setHistoryOpen(true)}>
           🕐 Histórico
         </button>
@@ -2571,15 +2583,11 @@ export function SeparacaoRunner({
                 <p style={emptyText}>
                   Filtro ativo (data e/ou produto) — ele recorta o que entra no lote e o que
                   aparece aqui.{" "}
-                  <button
-                    style={inlineReconnect}
-                    onClick={() => {
-                      setFiltersAba("exclusao");
-                      setFiltersOpen(true);
-                    }}
-                  >
-                    revisar filtros
-                  </button>
+                  {podeFiltrar && (
+                    <button style={inlineReconnect} onClick={() => setGalpaoOpen(true)}>
+                      revisar filtro
+                    </button>
+                  )}
                 </p>
               )}
               {queue.mode === "total" && <SeletorQuantidadeMistos valor={quantidadeMistos} onChange={setQuantidadeMistos} semLimite={semLimiteMistos} />}
@@ -2784,8 +2792,23 @@ export function SeparacaoRunner({
           onCancel={() => setFaltouItem(null)}
         />
       )}
+      {galpaoOpen && (
+        <FiltroGalpaoModal
+          exclusoesIniciais={exclusoesGlobais}
+          canal={queue.canal}
+          onSalvando={marcarEscritaPropria}
+          onAviso={showNotice}
+          onAplicado={(l) => {
+            globaisRef.current = l;
+            setExclusoesGlobais(l);
+            aplicarFiltros(filtersRef.current);
+          }}
+          onClose={() => setGalpaoOpen(false)}
+        />
+      )}
       {filtersOpen && (
         <PickingFiltersModal
+          soMistos
           filters={filters}
           queue={queue}
           lote={lote}
