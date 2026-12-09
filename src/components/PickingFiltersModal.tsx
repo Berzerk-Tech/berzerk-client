@@ -204,11 +204,13 @@ type Props = {
   exclusoesGlobaisIniciais?: ExclusoesGlobais | null;
   /** Avisa a mesa que esta estação está gravando na lista do galpão (o aviso "outra estação marcou" fica quieto). */
   onSalvandoExclusao?: (salvando: boolean) => void;
+  /** Filtro do galpão (12/2026): Exclusão/Adição saíram daqui (a supervisão usa o `FiltroGalpaoModal`); o modal só abre no Filtro Mistos. */
+  soMistos?: boolean;
   onClear: () => void;
   onClose: () => void;
 };
 
-export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, onSalvandoExclusao, filters, queue, lote, abaInicial = "exclusao", onApply, onReservarMistos, jaTirados, onListaImpressa, onImprimindo, onRecarregarPedidos, onAviso, onClear, onClose: onCloseProp }: Props) {
+export function PickingFiltersModal({ soMistos = false, exclusoesGlobaisIniciais = null, onSalvandoExclusao, filters, queue, lote, abaInicial = "exclusao", onApply, onReservarMistos, jaTirados, onListaImpressa, onImprimindo, onRecarregarPedidos, onAviso, onClear, onClose: onCloseProp }: Props) {
   const [exclude, setExclude] = useState<string[]>(filters.excludeProducts ?? []);
   const [include, setInclude] = useState<string[]>(filters.includeProducts ?? []);
   const [mistos, setMistos] = useState<string[]>(filters.mistosProdutos ?? []);
@@ -251,7 +253,7 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, onSalvand
   const temMistos =
     queue?.mode === "total" &&
     (!!daFila?.some((p) => p.produto != null) || !!lote?.some((o) => o.items.some((i) => i.produto != null)));
-  const aba: Aba = abaSel === "mistos" && !temMistos ? "exclusao" : abaSel;
+  const aba: Aba = soMistos ? "mistos" : abaSel === "mistos" && !temMistos ? "exclusao" : abaSel;
 
   // Reservando/imprimindo o modal não fecha: o desfecho (carimbo, folha) precisa chegar na tela.
   const onClose = useCallback(() => {
@@ -1016,12 +1018,16 @@ export function PickingFiltersModal({ exclusoesGlobaisIniciais = null, onSalvand
         </div>
 
         <div style={abasRow}>
+          {!soMistos && (
+            <>
           <button style={aba === "exclusao" ? abaOn : abaOff} onClick={() => setAba("exclusao")}>
             Filtro Exclusão{nExcluidos > 0 ? ` (${nExcluidos})` : ""}
           </button>
           <button style={aba === "adicao" ? abaOn : abaOff} onClick={() => setAba("adicao")}>
             Filtro Adição{include.length > 0 ? ` (${include.length})` : ""}
           </button>
+            </>
+          )}
           {temMistos && (
             <button style={aba === "mistos" ? abaMistosOn : abaOff} onClick={() => setAba("mistos")}>
               Filtro Mistos{mistos.length > 0 ? ` (${mistos.length})` : ""}
