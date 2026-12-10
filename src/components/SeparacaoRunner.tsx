@@ -27,6 +27,7 @@ import { fmtDataHora } from "../lib/datas";
 import { ordenarPorTamanho } from "../lib/tamanhos";
 import { AVISO_PEDIDO_SAIU, proximoPedidoAposRefresh } from "../lib/pedidoFixo";
 import { deixadosAoClicar, proximoDepoisDe } from "../lib/proximoDaMesa";
+import { avisoBuscaEsgotada, casaBusca, normalizarTermo, proximoPelaBusca } from "../lib/proximoDaBusca";
 import { LARGURA_CARD, imagemRedimensionada, miniatura } from "../lib/imagens";
 import { subscribeEventos } from "../lib/realtime";
 import {
@@ -674,6 +675,17 @@ export function SeparacaoRunner({
    */
   const [avisoAwb, setAvisoAwb] = useState<AwbJaColetadoAviso | null>(null);
 
+  /**
+   * Termo da busca da sidebar. Mora aqui (e não na sidebar) pra o "próximo" depois de
+   * concluir/pular/soltar enxergá-lo: com busca ativa o próximo é o que casa (10/12).
+   */
+  const [busca, setBuscaState] = useState("");
+  const buscaRef = useRef("");
+  const setBusca = useCallback((v: string) => {
+    buscaRef.current = v;
+    setBuscaState(v);
+  }, []);
+
   /** O pedido da mesa saiu da resposta do servidor (redistribuído/devolvido): aviso fixo até ela escolher outro. */
   const [pedidoSaiu, setPedidoSaiuState] = useState(false);
   const pedidoSaiuRef = useRef(false);
@@ -894,19 +906,35 @@ export function SeparacaoRunner({
             ? orders.filter((o) => new Set(novos ?? []).has(o.id) && !o.listaEm && !o.entregaEmMaos)
             : undefined;
         }
+        // BUSCA ativa (10/12): depois de concluir/soltar, o próximo é o que casa
+        // com a busca (lote inteiro, como a lista); acabou = limpa e segue a regra de sempre.
+        const daBusca = opts?.depoisDe
+          ? proximoPelaBusca({
+              termo: normalizarTermo(buscaRef.current),
+              lote: orders,
+              saiu: opts.depoisDe,
+              pulados: puladosRef.current,
+              deixados: deixadosRef.current,
+            })
+          : null;
+        if (daBusca?.esgotou) {
+          showNotice(avisoBuscaEsgotada(buscaRef.current));
+          setBusca("");
+        }
         const depoisDoQueSaiu = opts?.depoisDe
           ? proximoDepoisDe(deixadosRef.current, opts.depoisDe, visiveisAgora)
           : null;
         const proximo =
           (inicial ? orders.find((o) => o.id === inicial.id) : undefined) ??
           (decisao.tipo === "manter" ? decisao.pedido : undefined) ??
+          daBusca?.pedido ??
           // Segue em frente a partir do que saiu, pela lista NOVA: pedido que
           // chegou agora (mais antigo, vindo de outra mesa) entra na vez.
           depoisDoQueSaiu?.pedido ??
           visiveisAgora[0] ??
           null;
         // Deu a volta (só sobravam os que ela tinha pulado): a marca recomeça.
-        if (depoisDoQueSaiu?.voltou) deixadosRef.current = new Set();
+        if (depoisDoQueSaiu?.voltou && !daBusca?.pedido) deixadosRef.current = new Set();
         if (proximo?.id !== atual?.id) resetLeitura();
         setOrder(proximo);
         setPhase(proximo ? "separating" : "empty");
@@ -941,7 +969,7 @@ export function SeparacaoRunner({
         }
       }
     },
-    [queue.mode, queue.sizes, resetLeitura, showNotice, setPedidoSaiu],
+    [queue.mode, queue.sizes, resetLeitura, showNotice, setPedidoSaiu, setBusca],
   );
 
 
@@ -1323,7 +1351,19 @@ export function SeparacaoRunner({
     const candidatos = candidatosDepoisDe(ord.id);
     const puladosNovos = new Set(puladosRef.current).add(ord.id);
     const visiveisAgora = ordemDaMesa(loteRef.current, puladosNovos, efetivosRef.current);
+    // Busca ativa: o próximo é o que casa (ordem da lista; este vai pro fim). Nada casa mais = limpa e segue normal.
+    const daBusca = proximoPelaBusca({
+      termo: normalizarTermo(buscaRef.current),
+      lote: loteRef.current,
+      saiu: ord.id,
+      pulados: puladosNovos,
+    });
+    if (daBusca.esgotou) {
+      showNotice(avisoBuscaEsgotada(buscaRef.current));
+      setBusca("");
+    }
     const proximo =
+      daBusca.pedido ??
       candidatos.map((id) => visiveisAgora.find((o) => o.id === id)).find(Boolean) ??
       visiveisAgora.find((o) => o.id !== ord.id) ??
       null;
@@ -1337,7 +1377,7 @@ export function SeparacaoRunner({
     resetLeitura();
     setOrder(proximo);
     setPhase("separating");
-  }, [completing, candidatosDepoisDe, resetLeitura, showNotice]);
+  }, [completing, candidatosDepoisDe, resetLeitura, showNotice, setBusca]);
 
   /**
    * Sair da fila devolve o LOTE INTEIRO. Sem isto os pedidos reservados
@@ -2514,6 +2554,8 @@ export function SeparacaoRunner({
           queue={queue}
           lote={visiveis}
           todos={lote}
+          busca={busca}
+          onBusca={setBusca}
           resumoListas={resumoListas}
           limiteListas={limiteListas}
           pulados={pulados}
@@ -3121,6 +3163,8 @@ function LoteSidebar({
   onDevolverEmFalta,
   devolvendoFalta,
   carregando,
+  busca,
+  onBusca: setBusca,
 }: {
   /** Lote ainda vindo do servidor: a lista vazia diz "carregando", não "lote vazio". */
   carregando?: boolean;
@@ -3164,8 +3208,10 @@ function LoteSidebar({
   /** Ausente = o nexus não aceita a rota (botão escondido). */
   onDevolverEmFalta?: () => void;
   devolvendoFalta: boolean;
+  /** Termo da busca (estado do runner: o "próximo" depois de concluir/pular o respeita). */
+  busca: string;
+  onBusca: (v: string) => void;
 }) {
-  const [busca, setBusca] = useState("");
   const [mistosAberto, setMistosAberto] = useState<boolean>(lerMistosPainelAberto);
   const alternarMistos = () => {
     setMistosAberto((v) => {
@@ -3173,7 +3219,7 @@ function LoteSidebar({
       return !v;
     });
   };
-  const termo = busca.trim().toLowerCase();
+  const termo = normalizarTermo(busca);
   // Busca LOCAL: o lote inteiro já está em memória com os itens (até 50 nos
   // mistos) — ir ao servidor pra filtrar essa lista seria latência à toa.
   // Com termo, busca no lote INTEIRO (ignora data/produto do filtro): a
@@ -3411,18 +3457,6 @@ function LoteSidebar({
         </div>
       )}
     </aside>
-  );
-}
-
-/** Casa o termo com número, cliente ou item (nome/EAN/SKU) do pedido. */
-function casaBusca(o: Order, termo: string): boolean {
-  if ((o.numero ?? "").toLowerCase().includes(termo)) return true;
-  if ((o.clienteNome ?? "").toLowerCase().includes(termo)) return true;
-  return o.items.some(
-    (it) =>
-      (it.nome ?? "").toLowerCase().includes(termo) ||
-      (it.ean ?? "").toLowerCase().includes(termo) ||
-      (it.sku ?? "").toLowerCase().includes(termo),
   );
 }
 
