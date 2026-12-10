@@ -550,6 +550,8 @@ export function RfidProvider({ children }: { children: ReactNode }) {
 
       for (const e of pendentes) {
         if (result.has(e)) continue;
+        // Faixa Nexus: o decode já devolve o EAN-13 EXATO (13º dígito no serial);
+        // fora dela, o verificador recalculado de sempre. Segue provisório.
         const decoded = decodeSgtin96(e);
         if (decoded) result.set(e, { epc: e, ean13: decoded, sku: null, size: null, batchCode: null, fonte: "sgtin" });
       }

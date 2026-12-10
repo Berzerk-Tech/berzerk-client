@@ -52,6 +52,9 @@ export type PrintJobSuccess = {
 export type PrintJobFailure = {
   success: false;
   error: string;
+  /** Impressão direta com EPCs ainda por registrar: NÃO fechar o job (o app
+   *  registra sozinho e aplica o desfecho guardado). */
+  jobAberto?: true;
   stage?:
     | "validation"
     | "lookup"

@@ -27,9 +27,17 @@ export type RfidReader = {
   mode: "keyboard-wedge" | "itag-rest";
 };
 
+/** Etiquetagem por impressão direta (EPC emitido pelo Nexus), opt-in por PC. */
+export type EtiquetagemDireta = {
+  ativo: boolean;
+  /** `fila:<nome>` ou `tcp:<host>` (formato do módulo `impressora_rfid`). */
+  destino: string;
+};
+
 export type DeviceConfig = {
   printer: ThermalPrinter | null;
   reader: RfidReader;
+  etiquetagemDireta: EtiquetagemDireta;
 };
 
 const STORAGE_KEY = "berzerk_devices_v1";
@@ -41,6 +49,7 @@ const DEFAULT_CONFIG: DeviceConfig = {
     itagHost: "http://localhost:9093",
     mode: "itag-rest",
   },
+  etiquetagemDireta: { ativo: false, destino: "" },
 };
 
 export function getDeviceConfig(): DeviceConfig {
@@ -51,6 +60,7 @@ export function getDeviceConfig(): DeviceConfig {
     return {
       printer: parsePrinter(parsed.printer),
       reader: parseReader(parsed.reader),
+      etiquetagemDireta: parseEtiquetagemDireta(parsed.etiquetagemDireta),
     };
   } catch {
     return DEFAULT_CONFIG;
@@ -71,6 +81,19 @@ export function setPrinter(printer: ThermalPrinter | null): void {
 
 export function setReader(reader: RfidReader): void {
   setDeviceConfig({ ...getDeviceConfig(), reader });
+}
+
+export function setEtiquetagemDireta(etiquetagemDireta: EtiquetagemDireta): void {
+  setDeviceConfig({ ...getDeviceConfig(), etiquetagemDireta });
+}
+
+function parseEtiquetagemDireta(v: unknown): EtiquetagemDireta {
+  if (!v || typeof v !== "object") return { ativo: false, destino: "" };
+  const obj = v as Partial<EtiquetagemDireta>;
+  return {
+    ativo: obj.ativo === true,
+    destino: typeof obj.destino === "string" ? obj.destino : "",
+  };
 }
 
 function parsePrinter(p: unknown): ThermalPrinter | null {

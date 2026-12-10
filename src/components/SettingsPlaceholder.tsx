@@ -8,6 +8,7 @@ import {
   getDeviceConfig,
   setPrinter,
   setReader,
+  setEtiquetagemDireta,
   PRINTER_MODELS,
   READER_MODES,
   type ThermalPrinter,
@@ -1366,9 +1367,10 @@ function ImpressoraRfidTesteCard() {
 
   return (
     <div style={configCard}>
+      <EtiquetagemDiretaConfig printers={printers} />
       <div style={portError}>
-        Ferramenta de teste: grava o EPC no chip e imprime 1 etiqueta direto na Printronix T820. A
-        etiquetagem oficial continua pela iTAG.
+        Ferramenta de teste: grava o EPC no chip e imprime 1 etiqueta direto na Printronix T820.
+        Ela não depende da opção de etiquetagem direta acima.
       </div>
 
       <Field
@@ -1485,6 +1487,71 @@ function ImpressoraRfidTesteCard() {
         </div>
       )}
       {erro && <div style={{ ...portError, color: "var(--danger-text)" }}>{erro}</div>}
+    </div>
+  );
+}
+
+// Opt-in por PC: a Etiquetagem imprime direto na impressora RFID, com o EPC
+// emitido pelo Nexus. Desligada, tudo segue pela iTAG.
+function EtiquetagemDiretaConfig({ printers }: { printers: string[] }) {
+  const [cfg, setCfg] = useState(() => {
+    const c = getDeviceConfig().etiquetagemDireta;
+    return { ativo: c.ativo, destino: c.destino || lerDestinoSalvo() };
+  });
+  const salvar = (next: { ativo: boolean; destino: string }) => {
+    setCfg(next);
+    setEtiquetagemDireta(next);
+  };
+  const fila = filaDoDestino(cfg.destino);
+  const emLista = fila !== null && printers.includes(fila);
+  const semDestino = cfg.ativo && !cfg.destino.trim();
+
+  return (
+    <div>
+      <label style={radioLabel}>
+        <input
+          type="checkbox"
+          checked={cfg.ativo}
+          onChange={(e) => salvar({ ...cfg, ativo: e.target.checked })}
+          style={{ marginRight: 8 }}
+        />
+        Etiquetagem imprime direto por este app (EPC emitido pelo Nexus)
+      </label>
+      <div style={portError}>
+        Com a opção desligada, a etiquetagem segue pela iTAG.
+      </div>
+      <div style={portError}>
+        Pela fila do Windows, a etiqueta conta como enviada quando a fila aceita. Fila pausada ou
+        impressora parada: interrompa e confira o que saiu.
+      </div>
+      <Field label="Destino da etiquetagem direta" hint="Fila do Windows ou tcp:<ip> (porta 9100)">
+        <select
+          style={input}
+          className="berzerk-input"
+          value={emLista ? (fila ?? "") : ""}
+          onChange={(e) => salvar({ ...cfg, destino: destinoDaFila(e.target.value) })}
+        >
+          <option value="">Outro destino (digite abaixo)</option>
+          {printers.map((p) => (
+            <option key={p} value={p}>
+              {p}
+            </option>
+          ))}
+        </select>
+        <input
+          style={{ ...input, marginTop: 8 }}
+          className="berzerk-input"
+          value={cfg.destino}
+          onChange={(e) => salvar({ ...cfg, destino: e.target.value })}
+          placeholder={`fila:${FILA_PADRAO_T820}`}
+          spellCheck={false}
+        />
+      </Field>
+      {semDestino && (
+        <div style={{ ...portError, color: "var(--danger-text)" }}>
+          Escolha o destino: sem ele a etiquetagem continua pela iTAG.
+        </div>
+      )}
     </div>
   );
 }
