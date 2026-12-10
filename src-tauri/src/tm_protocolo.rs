@@ -23,6 +23,7 @@ pub const OP_MULTI_PROTOCOLO: u8 = 0x2F;
 /// Opcode dos registros que chegam DURANTE a leitura contínua.
 pub const OP_REGISTRO_LEITURA: u8 = 0x22;
 pub const OP_GET_POTENCIA_LEITURA: u8 = 0x62;
+pub const OP_GET_HOP_TABLE: u8 = 0x65;
 pub const OP_GET_REGIAO: u8 = 0x67;
 pub const OP_REGIOES_DISPONIVEIS: u8 = 0x71;
 pub const OP_SET_ANTENA: u8 = 0x91;
@@ -161,6 +162,25 @@ pub fn cmd_hop_table(khz: &[u32]) -> Option<Vec<u8>> {
         d.extend_from_slice(&f.to_be_bytes());
     }
     Some(montar_comando(OP_SET_HOP_TABLE, &d))
+}
+
+/// Lê a hop table em uso (resposta: N × u32 big-endian, em kHz).
+pub fn cmd_ler_hop_table() -> Vec<u8> {
+    montar_comando(OP_GET_HOP_TABLE, &[])
+}
+
+/// Frequências (kHz) da resposta do "get hop table". Sobra de bytes é ignorada.
+pub fn hop_table_da_resposta(dados: &[u8]) -> Vec<u32> {
+    dados
+        .chunks_exact(4)
+        .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+        .collect()
+}
+
+/// Canal dentro do que a Anatel libera pra RFID UHF: 902 a 907,5 MHz ou 915 a
+/// 928 MHz.
+pub fn frequencia_legal_no_brasil(khz: u32) -> bool {
+    (902_000..=907_500).contains(&khz) || (915_000..=928_000).contains(&khz)
 }
 
 /// Faixa brasileira (Anatel, 915 a 928 MHz): 915250 a 927250 kHz em passos de
@@ -753,5 +773,20 @@ mod tests {
             Extrator::novo().alimentar(&montar_resposta(OP_BOOT_FIRMWARE, STATUS_JA_NO_APP, &[]));
         assert_eq!(q[0].status, STATUS_JA_NO_APP);
         assert!(!q[0].ok());
+    }
+
+    #[test]
+    fn hop_table_le_o_que_grava_e_conhece_a_faixa_do_brasil() {
+        let t = hop_table_brasil();
+        let q = cmd_hop_table(&t).unwrap();
+        // quadro = cabeçalho(1) + len(1) + opcode(1) + dados + crc(2)
+        let dados = &q[3..q.len() - 2];
+        assert_eq!(hop_table_da_resposta(dados), t);
+        assert!(t.iter().all(|f| frequencia_legal_no_brasil(*f)));
+        assert!(frequencia_legal_no_brasil(902_750));
+        assert!(frequencia_legal_no_brasil(917_400));
+        assert!(!frequencia_legal_no_brasil(910_000));
+        assert!(!frequencia_legal_no_brasil(928_250));
+        assert_eq!(hop_table_da_resposta(&[0, 0x0E, 0x00, 0x18, 9]), vec![917_528]);
     }
 }

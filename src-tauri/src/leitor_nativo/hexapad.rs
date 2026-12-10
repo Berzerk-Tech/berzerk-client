@@ -485,15 +485,86 @@ fn opcional(
     }
 }
 
-/// Grava a hop table do Brasil; falhar é erro (não ler fora da faixa).
-fn gravar_hop_brasil(c: &mut ConexaoTm) -> Result<(), String> {
+/// Garante que a mesa só transmite em canal liberado no Brasil.
+///
+/// Tenta gravar a nossa hop table (915,25 a 927,25 MHz). Há mesa que a recusa
+/// com status 0x0104 (frequência inválida pra região dela: a NA2, por exemplo,
+/// vai de 917,4 a 927,2 MHz em outra grade de canais; visto em bancada em
+/// 10/12/2026). Nesse caso lê a tabela que a mesa já usa: se toda ela é legal
+/// no Brasil, fica como está; se só parte é, regrava só a parte legal (são
+/// canais que a própria mesa informou, então a região aceita). Sem nenhum canal
+/// legal, ou sem resposta, é erro: não lê fora da faixa.
+fn garantir_faixa_brasil(c: &mut ConexaoTm) -> Result<(), String> {
+    let prazo = c.tempos.resposta;
     let hop = tm::cmd_hop_table(&tm::hop_table_brasil()).ok_or("hop table inválida")?;
-    exigir_ok(
-        c.transacao(&hop, tm::OP_SET_HOP_TABLE, c.tempos.resposta)?,
-        "gravar a faixa de frequências do Brasil",
-    )
-    .map(|_| ())
-    .map_err(|e| format!("{e}. Não vou ler fora da faixa brasileira (915 a 928 MHz)"))
+    let recusa = match c.transacao(&hop, tm::OP_SET_HOP_TABLE, prazo)? {
+        Some(r) if r.ok() => return Ok(()),
+        Some(r) => r.status,
+        None => {
+            return Err(
+                "a mesa HexaPad não respondeu ao gravar a faixa de frequências do Brasil. \
+                 Não vou ler fora da faixa brasileira (915 a 928 MHz)"
+                    .to_string(),
+            )
+        }
+    };
+    let sem_saida = |motivo: String| {
+        format!(
+            "a mesa HexaPad recusou gravar a faixa de frequências do Brasil (status 0x{recusa:04X}) e {motivo}. \
+             Não vou ler fora da faixa brasileira (915 a 928 MHz)"
+        )
+    };
+    let atual = match c.transacao(&tm::cmd_ler_hop_table(), tm::OP_GET_HOP_TABLE, prazo)? {
+        Some(r) if r.ok() => tm::hop_table_da_resposta(&r.dados),
+        Some(r) => {
+            return Err(sem_saida(format!(
+                "não informou a faixa que usa (status 0x{:04X})",
+                r.status
+            )))
+        }
+        None => return Err(sem_saida("não informou a faixa que usa".to_string())),
+    };
+    let legais: Vec<u32> = atual
+        .iter()
+        .copied()
+        .filter(|&f| tm::frequencia_legal_no_brasil(f))
+        .collect();
+    let (min, max) = (
+        atual.iter().copied().min().unwrap_or(0),
+        atual.iter().copied().max().unwrap_or(0),
+    );
+    if legais.is_empty() {
+        return Err(sem_saida(format!(
+            "a faixa dela ({min} a {max} kHz, {} canais) não tem canal liberado no Brasil",
+            atual.len()
+        )));
+    }
+    if legais.len() == atual.len() {
+        eprintln!(
+            "[hexapad] a mesa recusou a nossa hop table (status 0x{recusa:04X}); \
+             a dela já é legal no Brasil ({min} a {max} kHz, {} canais), mantida",
+            atual.len()
+        );
+        return Ok(());
+    }
+    let parte = tm::cmd_hop_table(&legais).ok_or("hop table inválida")?;
+    match c.transacao(&parte, tm::OP_SET_HOP_TABLE, prazo)? {
+        Some(r) if r.ok() => {
+            eprintln!(
+                "[hexapad] hop table reduzida aos {} canais legais no Brasil (de {})",
+                legais.len(),
+                atual.len()
+            );
+            Ok(())
+        }
+        Some(r) => Err(sem_saida(format!(
+            "também recusou ficar só com os canais legais dela (status 0x{:04X})",
+            r.status
+        ))),
+        None => Err(sem_saida(
+            "não respondeu ao ficar só com os canais legais dela".to_string(),
+        )),
+    }
 }
 
 /// Boot, região (e hop table do Brasil), protocolo, antena, filtro, sessão e
@@ -535,7 +606,7 @@ fn preparar(c: &mut ConexaoTm) -> Result<(), String> {
     // que a mesa já viesse configurada (a faixa padrão vai de 902 a 928 MHz).
     // Outra região já configurada é respeitada.
     if tm::regiao_pede_hop_brasil(regiao) {
-        gravar_hop_brasil(c)?;
+        garantir_faixa_brasil(c)?;
     }
 
     exigir_ok(
@@ -818,6 +889,10 @@ mod tests {
         muda: bool,
         regiao: u8,
         hop_gravada: bool,
+        /// Tabela que a mesa usa hoje (a que o "get" devolve).
+        hop_atual: Vec<u32>,
+        /// Faixa (kHz) fora da qual a mesa recusa a hop table com 0x0104.
+        faixa_aceita: Option<(u32, u32)>,
         potencia_centi: u16,
         epcs: Vec<[u8; 12]>,
         console_recebido: Vec<String>,
@@ -843,6 +918,8 @@ mod tests {
                 muda: false,
                 regiao: 0,
                 hop_gravada: false,
+                hop_atual: Vec::new(),
+                faixa_aceita: None,
                 potencia_centi: 3000,
                 epcs: vec![],
                 console_recebido: vec![],
@@ -928,9 +1005,22 @@ mod tests {
                         (0, vec![])
                     }
                     tm::OP_SET_HOP_TABLE => {
-                        self.hop_gravada = true;
-                        (0, vec![])
+                        let pedida = tm::hop_table_da_resposta(&d);
+                        let fora = self
+                            .faixa_aceita
+                            .is_some_and(|(a, b)| pedida.iter().any(|f| *f < a || *f > b));
+                        if fora {
+                            (0x0104, vec![])
+                        } else {
+                            self.hop_gravada = true;
+                            self.hop_atual = pedida;
+                            (0, vec![])
+                        }
                     }
+                    tm::OP_GET_HOP_TABLE => (
+                        0,
+                        self.hop_atual.iter().flat_map(|f| f.to_be_bytes()).collect(),
+                    ),
                     tm::OP_SET_PROTOCOLO => (0, vec![]),
                     tm::OP_SET_ANTENA => {
                         self.antenas.push(d.clone());
@@ -1063,6 +1153,52 @@ mod tests {
             assert!(m.hop_gravada, "região {regiao}");
             assert!(!m.comandos.contains(&tm::OP_SET_REGIAO));
         }
+    }
+
+    /// Bancada, 10/12/2026: mesa em NA2 recusou 915,25 MHz com 0x0104.
+    #[test]
+    fn mesa_que_recusa_a_hop_do_brasil_fica_com_a_dela_se_for_legal() {
+        let _g = super::super::trava_de_teste();
+        let mut mesa = MesaTmFalsa::nova(None);
+        mesa.regiao = tm::REGIAO_NA2;
+        mesa.faixa_aceita = Some((917_400, 927_200));
+        mesa.hop_atual = (0..50).map(|i| 917_400 + i * 200).collect();
+        let (mut c, h) = conexao(mesa);
+        preparar(&mut c).unwrap();
+        let m = h.lock().unwrap();
+        assert!(!m.hop_gravada, "a tabela da mesa já é legal, não regrava");
+        assert_eq!(m.hop_atual.len(), 50);
+        assert!(m.comandos.contains(&tm::OP_GET_HOP_TABLE));
+    }
+
+    #[test]
+    fn mesa_que_recusa_a_hop_do_brasil_fica_so_com_os_canais_legais() {
+        let _g = super::super::trava_de_teste();
+        let mut mesa = MesaTmFalsa::nova(None);
+        mesa.regiao = tm::REGIAO_NA;
+        // Aceita só a grade dela: 910,1 a 927,9 MHz (a nossa 915,25 cai fora
+        // porque o teste restringe a faixa a partir de 915,3).
+        mesa.faixa_aceita = Some((915_300, 927_900));
+        mesa.hop_atual = vec![915_300, 920_100, 927_900];
+        mesa.hop_atual.insert(0, 910_100); // ilegal no Brasil
+        let (mut c, h) = conexao(mesa);
+        preparar(&mut c).unwrap();
+        let m = h.lock().unwrap();
+        assert!(m.hop_gravada);
+        assert_eq!(m.hop_atual, vec![915_300, 920_100, 927_900]);
+    }
+
+    #[test]
+    fn mesa_sem_canal_legal_nao_le() {
+        let _g = super::super::trava_de_teste();
+        let mut mesa = MesaTmFalsa::nova(None);
+        mesa.regiao = tm::REGIAO_NA;
+        mesa.faixa_aceita = Some((908_000, 914_000));
+        mesa.hop_atual = vec![908_500, 910_000, 913_500];
+        let (mut c, _h) = conexao(mesa);
+        let e = preparar(&mut c).unwrap_err();
+        assert!(e.contains("0x0104"), "{e}");
+        assert!(e.contains("não tem canal liberado no Brasil"), "{e}");
     }
 
     #[test]
