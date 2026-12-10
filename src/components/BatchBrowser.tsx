@@ -10,6 +10,20 @@ import { useJobsDispensados } from "../lib/jobsDispensados";
 import { miniatura } from "../lib/imagens";
 import { subscribePrintJobsChanged } from "../lib/realtime";
 import { printJob as itagPrintJob } from "../lib/itag/iprint";
+import {
+  destinoDireto,
+  imprimirDireto,
+  impressaoDiretaEmAndamento,
+  interromperImpressaoDireta,
+  mensagemErroDireta,
+  prepararDireto,
+  MSG_PRESOS,
+} from "../lib/etiquetagemDireta";
+import {
+  contarPresos,
+  registrarPendentes,
+  temPendencia,
+} from "../lib/etiquetagemDiretaPendentes";
 import { applyMargin, type ApplyMarginInput } from "../lib/settings";
 import * as printJobsService from "../services/printJobs";
 import type {
@@ -176,6 +190,16 @@ export function BatchBrowser({
   // render, tarde demais pra barrar um segundo clique no mesmo tick — mesmo
   // raciocínio do `enviandoRef` do PrintConfirmModal.
   const avulsoBusyRef = useRef(false);
+  // Impressão DIRETA em andamento (EPC do Nexus, ZPL pelo app): progresso e
+  // botão Interromper. Uma por estação (a trava real é do módulo).
+  // EPCs que saíram da impressora e ainda não subiram pro Nexus (storage durável).
+  const [presos, setPresos] = useState(() => contarPresos());
+  const [direto, setDireto] = useState<{
+    rotulo: string;
+    feitas: number;
+    total: number;
+    interrompendo: boolean;
+  } | null>(null);
   const [query, setQuery] = useState("");
   // Total real de pendentes no servidor — pode ser maior que o que a fila
   // mostra (MAX_VISIBLE). Alimenta o aviso "mostrando N de TOTAL".
@@ -311,6 +335,29 @@ export function BatchBrowser({
     };
   }, [load]);
 
+  // Registra no Nexus os EPCs pendentes da etiquetagem direta (inclusive os que
+  // sobraram de um crash/fechamento) ao abrir a tela e a cada 30 s.
+  useEffect(() => {
+    let alive = true;
+    const flush = async () => {
+      if (impressaoDiretaEmAndamento()) return;
+      try {
+        const r = await registrarPendentes();
+        if (!alive) return;
+        setPresos(r.presos);
+        if (r.fechados > 0) load(false);
+      } catch {
+        /* tenta de novo no próximo ciclo */
+      }
+    };
+    void flush();
+    const id = setInterval(() => void flush(), 30_000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, [load]);
+
   // Fila de impressão: fetch + evento `print-jobs.changed` do WS do nexus.
   //
   // Substitui o Realtime do Supabase (`postgres_changes` em `rfid_print_jobs`,
@@ -366,7 +413,8 @@ export function BatchBrowser({
   const hasPrintingJobs =
     printing.size > 0 ||
     activeJobs.some((j) => j.status === "imprimindo") ||
-    avulsoPrinting != null;
+    avulsoPrinting != null ||
+    direto != null;
   useEffect(() => {
     if (!hasPrintingJobs) return;
     const id = setInterval(() => setNow(Date.now()), 1000);
@@ -440,6 +488,19 @@ export function BatchBrowser({
       }
       const totalRequested = items.reduce((sum, i) => sum + i.quantity, 0);
 
+      // Caminho opt-in por PC: o Nexus aloca os EPCs e o app imprime direto.
+      const destino = destinoDireto();
+      if (destino) {
+        const bloqueio = impressaoDiretaEmAndamento()
+          ? "Já existe uma impressão direta em andamento nesta estação."
+          : await prepararDireto();
+        if (bloqueio) {
+          setPresos(contarPresos());
+          setErrors((m) => new Map(m).set(batch.id, bloqueio));
+          return;
+        }
+      }
+
       let jobId: string;
       try {
         // Sem `batchCode`, `shirtColor`, `designName`, `totalEtiquetas` nem
@@ -452,9 +513,12 @@ export function BatchBrowser({
           stationId,
           isTest,
           isManual,
+          ...(destino ? { emissor: "nexus" as const } : {}),
         });
       } catch (e) {
-        setErrors((m) => new Map(m).set(batch.id, formatError(e)));
+        setErrors((m) =>
+          new Map(m).set(batch.id, destino ? mensagemErroDireta(e) : formatError(e)),
+        );
         return;
       }
 
@@ -463,16 +527,32 @@ export function BatchBrowser({
       );
 
       try {
-        const result = await itagPrintJob({
-          jobId,
-          batchId: batch.id,
-          batchCode: batch.batch_code,
-          items,
-          shirtColor: resolved.catalogColor ?? batch.shirt_color,
-          designName: batch.design_name,
-          operatorId,
-          audit: { operatorName: operatorEmail },
-        });
+        let result;
+        if (destino) {
+          setDireto({
+            rotulo: `lote ${batch.batch_code}`,
+            feitas: 0,
+            total: totalRequested,
+            interrompendo: false,
+          });
+          result = await imprimirDireto({
+            jobId,
+            destino,
+            onProgresso: (feitas, total) =>
+              setDireto((d) => (d ? { ...d, feitas, total } : d)),
+          });
+        } else {
+          result = await itagPrintJob({
+            jobId,
+            batchId: batch.id,
+            batchCode: batch.batch_code,
+            items,
+            shirtColor: resolved.catalogColor ?? batch.shirt_color,
+            designName: batch.design_name,
+            operatorId,
+            audit: { operatorName: operatorEmail },
+          });
+        }
 
         if (result.success) {
           // Grava a contagem REAL de etiquetas queimadas (EPCs da iTAG), que
@@ -536,7 +616,9 @@ export function BatchBrowser({
         } else {
           const detail = result.stage ? ` (${result.stage})` : "";
           const msg = result.error + detail;
-          await printJobsService.markFailed(jobId, msg);
+          // Direto com EPC por registrar: o job fica aberto, o app registra sozinho.
+          if (!result.jobAberto) await printJobsService.markFailed(jobId, msg);
+          setPresos(contarPresos());
           setErrors((m) => new Map(m).set(batch.id, msg));
           logAction({
             action: "impressao_falhou",
@@ -548,7 +630,7 @@ export function BatchBrowser({
       } catch (e) {
         const msg = formatError(e);
         try {
-          await printJobsService.markFailed(jobId, msg);
+          if (!(destino && temPendencia(jobId))) await printJobsService.markFailed(jobId, msg);
         } catch {
           /* swallow */
         }
@@ -560,6 +642,7 @@ export function BatchBrowser({
           details: { error: msg },
         });
       } finally {
+        setDireto(null);
         setPrinting((m) => {
           const next = new Map(m);
           next.delete(batch.id);
@@ -583,6 +666,17 @@ export function BatchBrowser({
   const handleAvulsoConfirm = useCallback(
     async ({ produtoId, produtoNome, items }: AvulsoPrintResult) => {
       if (avulsoBusyRef.current) return;
+      const destino = destinoDireto();
+      if (destino) {
+        const bloqueio = impressaoDiretaEmAndamento()
+          ? "Já existe uma impressão direta em andamento nesta estação."
+          : await prepararDireto();
+        if (bloqueio) {
+          setPresos(contarPresos());
+          void avisar(bloqueio);
+          return;
+        }
+      }
       avulsoBusyRef.current = true;
       setAvulsoOpen(false);
       const totalRequested = items.reduce((sum, i) => sum + i.quantity, 0);
@@ -595,25 +689,46 @@ export function BatchBrowser({
           items,
           stationId,
           isManual: true,
+          ...(destino ? { emissor: "nexus" as const } : {}),
         });
       } catch (e) {
         avulsoBusyRef.current = false;
         setAvulsoPrinting(null);
-        void avisar(`Falha ao criar job avulso de "${produtoNome}": ${formatError(e)}`);
+        void avisar(
+          `Falha ao criar job avulso de "${produtoNome}": ${
+            destino ? mensagemErroDireta(e) : formatError(e)
+          }`,
+        );
         return;
       }
       setAvulsoPrinting((prev) => (prev ? { ...prev, jobId } : prev));
 
       try {
-        const result = await itagPrintJob({
-          jobId,
-          batchCode: "AVULSO",
-          items,
-          shirtColor: null,
-          designName: produtoNome,
-          operatorId,
-          audit: { operatorName: operatorEmail },
-        });
+        let result;
+        if (destino) {
+          setDireto({
+            rotulo: `"${produtoNome}"`,
+            feitas: 0,
+            total: totalRequested,
+            interrompendo: false,
+          });
+          result = await imprimirDireto({
+            jobId,
+            destino,
+            onProgresso: (feitas, total) =>
+              setDireto((d) => (d ? { ...d, feitas, total } : d)),
+          });
+        } else {
+          result = await itagPrintJob({
+            jobId,
+            batchCode: "AVULSO",
+            items,
+            shirtColor: null,
+            designName: produtoNome,
+            operatorId,
+            audit: { operatorName: operatorEmail },
+          });
+        }
 
         if (result.success) {
           await printJobsService.markDone(jobId, result.count);
@@ -641,7 +756,8 @@ export function BatchBrowser({
         } else {
           const detail = result.stage ? ` (${result.stage})` : "";
           const msg = result.error + detail;
-          await printJobsService.markFailed(jobId, msg);
+          if (!result.jobAberto) await printJobsService.markFailed(jobId, msg);
+          setPresos(contarPresos());
           void avisar(`Impressão avulsa de "${produtoNome}" falhou: ${msg}`);
           logAction({
             action: "impressao_falhou",
@@ -652,7 +768,7 @@ export function BatchBrowser({
       } catch (e) {
         const msg = formatError(e);
         try {
-          await printJobsService.markFailed(jobId, msg);
+          if (!(destino && temPendencia(jobId))) await printJobsService.markFailed(jobId, msg);
         } catch {
           /* swallow */
         }
@@ -663,6 +779,7 @@ export function BatchBrowser({
           details: { produtoId, produtoNome, error: msg, avulso: true },
         });
       } finally {
+        setDireto(null);
         avulsoBusyRef.current = false;
         setAvulsoPrinting(null);
         load(false);
@@ -1010,6 +1127,16 @@ export function BatchBrowser({
   })();
 
   const handleCancelJob = useCallback(async (job: RfidPrintJob) => {
+    // Job direto com EPC por registrar: registra primeiro; se não subiu, não cancela
+    // (o servidor apagaria o EPC de etiqueta que já saiu).
+    if (temPendencia(job.id)) {
+      await registrarPendentes().catch(() => undefined);
+      setPresos(contarPresos());
+      if (temPendencia(job.id)) {
+        void avisar(MSG_PRESOS(contarPresos()));
+        return;
+      }
+    }
     if (job.status === "imprimindo") {
       const ok = await confirmar(
         `Cancelar impressão de ${job.batch_code}?\n\n` +
@@ -1128,7 +1255,25 @@ export function BatchBrowser({
       </header>
 
       <main style={main}>
-        {avulsoPrinting && (
+        {presos > 0 && !direto && (
+          <div style={avulsoPrintingBanner}>{MSG_PRESOS(presos)}</div>
+        )}
+        {direto && (
+          <div style={avulsoPrintingBanner}>
+            Imprimindo {direto.feitas} de {direto.total} ({direto.rotulo})…{" "}
+            <button
+              type="button"
+              disabled={direto.interrompendo}
+              onClick={() => {
+                interromperImpressaoDireta();
+                setDireto((d) => (d ? { ...d, interrompendo: true } : d));
+              }}
+            >
+              {direto.interrompendo ? "Interrompendo…" : "Interromper"}
+            </button>
+          </div>
+        )}
+        {avulsoPrinting && !direto && (
           <div style={avulsoPrintingBanner}>
             Imprimindo <strong>{avulsoPrinting.total}</strong> etiqueta
             {avulsoPrinting.total === 1 ? "" : "s"} de "{avulsoPrinting.produtoNome}"…{" "}

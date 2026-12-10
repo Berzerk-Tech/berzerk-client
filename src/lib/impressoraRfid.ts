@@ -55,7 +55,9 @@ export const EPC_RE = /^[0-9A-Fa-f]{24}$/;
 
 /** EPC SGTIN-96 de teste (serial na faixa alta, ≥ 2^37) pro EAN informado. */
 export function gerarEpcDeTeste(ean: string): string {
-  return encodeSgtin96({ ean13: ean, serial: serialDeTeste() });
+  const e = ean.trim();
+  const digito13 = /^\d{13}$/.test(e) ? Number(e[12]) : 0;
+  return encodeSgtin96({ ean13: e, serial: serialDeTeste(digito13) });
 }
 
 /** Mensagem de erro do `invoke` (string ou Error) como texto. */

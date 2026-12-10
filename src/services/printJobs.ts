@@ -200,6 +200,8 @@ type CreatePrintJobCommon = {
   items: PrintJobItem[];
   stationId: string;
   isManual?: boolean;
+  /** `'nexus'` = impressão direta (o Nexus aloca os EPCs). Ausente = iTAG. */
+  emissor?: "nexus";
 };
 
 /**
@@ -234,9 +236,45 @@ export async function createPrintJob(params: CreatePrintJobParams): Promise<stri
       ...("batchId" in params ? { ehTeste: params.isTest ?? false } : {}),
       ehManual: params.isManual ?? false,
       estacaoId: params.stationId,
+      ...(params.emissor ? { emissor: params.emissor } : {}),
     },
   });
   return dto.id;
+}
+
+/** Etiqueta alocada pelo Nexus numa impressão direta. */
+export type EtiquetaAlocada = {
+  ordem: number;
+  epc: string;
+  ean13: string;
+  sku: string;
+  tamanho: string;
+  descricao: string;
+  /** Preenchido nas etiquetas já confirmadas (retomada). */
+  impressoEm: string | null;
+};
+
+/**
+ * Pede ao Nexus os EPCs do job (`emissor: 'nexus'`). Idempotente: chamar de
+ * novo devolve as mesmas etiquetas, com `impressoEm` nas já confirmadas.
+ */
+export async function alocarEpcs(jobId: string): Promise<EtiquetaAlocada[]> {
+  const dto = await apiRequest<{ jobId: string; etiquetas: EtiquetaAlocada[] }>(
+    `/etiquetagem/print-jobs/${jobId}/epcs/alocar`,
+    { method: "POST", body: {} },
+  );
+  return [...dto.etiquetas].sort((a, b) => a.ordem - b.ordem);
+}
+
+/** Confirma ao Nexus os EPCs já gravados (1 a 500 por chamada). Idempotente. */
+export async function confirmarEpcsImpressos(
+  jobId: string,
+  epcs: string[],
+): Promise<{ impressas: number; total: number }> {
+  return apiRequest<{ impressas: number; total: number }>(
+    `/etiquetagem/print-jobs/${jobId}/epcs/impressos`,
+    { method: "POST", body: { epcs } },
+  );
 }
 
 /**
