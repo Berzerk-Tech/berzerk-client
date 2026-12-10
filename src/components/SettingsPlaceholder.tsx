@@ -1369,8 +1369,8 @@ function ImpressoraRfidTesteCard() {
     <div style={configCard}>
       <EtiquetagemDiretaConfig printers={printers} />
       <div style={portError}>
-        Ferramenta de teste: grava o EPC no chip e imprime 1 etiqueta direto na Printronix T820. A
-        etiquetagem oficial continua pela iTAG.
+        Ferramenta de teste: grava o EPC no chip e imprime 1 etiqueta direto na Printronix T820.
+        Ela não depende da opção de etiquetagem direta acima.
       </div>
 
       <Field
@@ -1519,6 +1519,10 @@ function EtiquetagemDiretaConfig({ printers }: { printers: string[] }) {
       </label>
       <div style={portError}>
         Com a opção desligada, a etiquetagem segue pela iTAG.
+      </div>
+      <div style={portError}>
+        Pela fila do Windows, a etiqueta conta como enviada quando a fila aceita. Fila pausada ou
+        impressora parada: interrompa e confira o que saiu.
       </div>
       <Field label="Destino da etiquetagem direta" hint="Fila do Windows ou tcp:<ip> (porta 9100)">
         <select

@@ -1,7 +1,8 @@
 // Pendências DURÁVEIS da etiquetagem direta. Etiqueta que saiu da impressora
-// nunca pode perder o EPC no servidor: antes de mandar cada etiqueta, o EPC
-// entra aqui (registrar a mais é inofensivo, a menos não é) e só sai quando o
-// Nexus confirma (`epcs/impressos`). Sobrevive a crash/fechamento do app. O
+// precisa ter o EPC registrado no Nexus (`epcs/impressos`, aceito com o job em
+// qualquer status): antes de mandar cada etiqueta, o EPC entra aqui (registrar
+// a mais é inofensivo, a menos não é) e só sai quando o Nexus confirma.
+// Sobrevive a crash/fechamento do app. O
 // desfecho do job (concluir/falhar) que falta aplicar fica junto, e só é
 // aplicado depois que todos os EPCs do job subiram.
 import { ApiError } from "./api";
@@ -41,7 +42,7 @@ function gravar(lista: Entrada[]): void {
     if (lista.length === 0) localStorage.removeItem(CHAVE);
     else localStorage.setItem(CHAVE, JSON.stringify(lista));
   } catch {
-    /* sem storage: só perde a durabilidade */
+    /* sem storage: `marcarEnviando` confere e recusa */
   }
 }
 
@@ -56,11 +57,55 @@ function mexer(jobId: string, fn: (e: Entrada) => void): void {
   gravar(lista.filter((x) => x.epcs.length > 0 || x.desfecho));
 }
 
-/** Chamar ANTES de mandar a etiqueta pra impressora. */
+/**
+ * Chamar ANTES de mandar a etiqueta pra impressora. Relê o storage e confere:
+ * se não persistiu, LANÇA (o job para antes de enviar a etiqueta).
+ */
 export function marcarEnviando(jobId: string, epc: string): void {
   mexer(jobId, (e) => {
     if (!e.epcs.includes(epc)) e.epcs.push(epc);
   });
+  if (!ler().find((e) => e.jobId === jobId)?.epcs.includes(epc)) {
+    throw new Error(
+      "Sem espaço pra guardar o controle da impressão neste PC. Libere espaço (ou limpe os dados do app) e tente de novo.",
+    );
+  }
+}
+
+/** Tira EPCs confirmados da lista durável (usado pelo job em andamento). */
+export function removerPendentes(jobId: string, epcs: string[]): void {
+  mexer(jobId, (e) => {
+    e.epcs = e.epcs.filter((x) => !epcs.includes(x));
+  });
+}
+
+/** Esvazia os EPCs do job (resposta definitiva do servidor) e devolve o que foi descartado. */
+export function descartarPendentes(jobId: string): string[] {
+  const antes = ler().find((e) => e.jobId === jobId)?.epcs ?? [];
+  mexer(jobId, (e) => {
+    e.epcs = [];
+  });
+  return antes;
+}
+
+/** Texto padrão de erro pra EPCs descartados por resposta definitiva. */
+export function mensagemDescartados(n: number, erro: string): string {
+  return `${n} etiquetas impressas não puderam ser registradas no Nexus: ${erro}. Avise a T.I. antes de usar essas etiquetas.`;
+}
+
+/** Loga (primeiros 50 + total) os EPCs descartados. */
+export function logarDescartados(jobId: string, epcs: string[], erro: string): void {
+  console.warn(`[etiquetagem-direta] ${epcs.length} EPC(s) do job ${jobId} descartados:`, erro);
+  logAction({
+    action: "pendencia_descartada",
+    jobId,
+    details: { total: epcs.length, epcs: epcs.slice(0, 50), erro },
+  });
+}
+
+/** Resposta definitiva do servidor: não adianta tentar de novo. */
+export function respostaDefinitiva(e: unknown): boolean {
+  return e instanceof ApiError && (e.status === 404 || e.status === 409 || e.status === 422);
 }
 
 export function definirDesfecho(jobId: string, desfecho: Desfecho): void {
@@ -86,55 +131,66 @@ export function temPendenciaQualquer(): boolean {
   return ler().length > 0;
 }
 
-/** Resposta definitiva do servidor: não adianta tentar de novo. */
-function definitivo(e: unknown): boolean {
-  return e instanceof ApiError && (e.status === 404 || e.status === 409 || e.status === 422);
-}
-
 let fila: Promise<unknown> = Promise.resolve();
 
-export type ResultadoFlush = { presos: number; fechados: number; erro: string | null };
+export type ResultadoJob = {
+  /** EPCs que o Nexus confirmou nesta chamada. */
+  subiram: number;
+  /** Ainda por registrar (rede/5xx). */
+  presos: number;
+  /** Descartados por resposta definitiva (404/409/422): NÃO foram registrados. */
+  descartados: string[];
+  erroDescarte: string | null;
+};
+export type ResultadoFlush = {
+  presos: number;
+  fechados: number;
+  erro: string | null;
+  jobs: Record<string, ResultadoJob>;
+};
 
 async function executar(deps: FlushDeps): Promise<ResultadoFlush> {
   let fechados = 0;
   let erro: string | null = null;
+  const jobs: Record<string, ResultadoJob> = {};
   for (const entrada of ler()) {
     const { jobId } = entrada;
+    const r: ResultadoJob = { subiram: 0, presos: 0, descartados: [], erroDescarte: null };
+    jobs[jobId] = r;
     for (let i = 0; i < entrada.epcs.length; i += BLOCO) {
       const bloco = entrada.epcs.slice(i, i + BLOCO);
       try {
         await deps.confirmar(jobId, bloco);
-        mexer(jobId, (e) => {
-          e.epcs = e.epcs.filter((x) => !bloco.includes(x));
-        });
+        r.subiram += bloco.length;
+        removerPendentes(jobId, bloco);
       } catch (e) {
-        if (definitivo(e)) {
-          console.warn(`[etiquetagem-direta] pendência do job ${jobId} descartada:`, e);
-          logAction({
-            action: "pendencia_descartada",
-            jobId,
-            details: { epcs: entrada.epcs.length, erro: textoDoErro(e) },
-          });
-          mexer(jobId, (x) => {
-            x.epcs = [];
-          });
+        if (respostaDefinitiva(e)) {
+          r.erroDescarte = textoDoErro(e);
+          r.descartados = descartarPendentes(jobId);
+          logarDescartados(jobId, r.descartados, r.erroDescarte);
           break;
         }
         erro = textoDoErro(e);
         break; // rede/5xx: mantém e tenta depois
       }
     }
+    r.presos = ler().find((e) => e.jobId === jobId)?.epcs.length ?? 0;
     const atual = ler().find((e) => e.jobId === jobId);
     if (atual && atual.epcs.length === 0 && atual.desfecho) {
+      // Descartado nunca é sucesso: um "concluir" vira falha com a mensagem própria.
+      const d: Desfecho =
+        r.descartados.length > 0 && atual.desfecho.tipo === "concluir"
+          ? { tipo: "falhar", mensagem: mensagemDescartados(r.descartados.length, r.erroDescarte ?? "") }
+          : atual.desfecho;
       try {
-        if (atual.desfecho.tipo === "concluir") await deps.concluir(jobId, atual.desfecho.impressas);
-        else await deps.falhar(jobId, atual.desfecho.mensagem);
+        if (d.tipo === "concluir") await deps.concluir(jobId, d.impressas);
+        else await deps.falhar(jobId, d.mensagem);
         fechados++;
         mexer(jobId, (x) => {
           x.desfecho = undefined;
         });
       } catch (e) {
-        if (definitivo(e)) {
+        if (respostaDefinitiva(e)) {
           console.warn(`[etiquetagem-direta] desfecho do job ${jobId} descartado:`, e);
           mexer(jobId, (x) => {
             x.desfecho = undefined;
@@ -145,7 +201,7 @@ async function executar(deps: FlushDeps): Promise<ResultadoFlush> {
       }
     }
   }
-  return { presos: contarPresos(), fechados, erro };
+  return { presos: contarPresos(), fechados, erro, jobs };
 }
 
 /**

@@ -13,10 +13,14 @@ import { printJob as itagPrintJob } from "../lib/itag/iprint";
 import {
   destinoDireto,
   imprimirDireto,
-  impressaoDiretaEmAndamento,
   interromperImpressaoDireta,
   mensagemErroDireta,
   prepararDireto,
+  reservarDireto,
+  liberarDireto,
+  recusaCancelarJobDireto,
+  impressaoDiretaEmAndamento,
+  useEstadoDireto,
   MSG_PRESOS,
 } from "../lib/etiquetagemDireta";
 import {
@@ -190,16 +194,13 @@ export function BatchBrowser({
   // render, tarde demais pra barrar um segundo clique no mesmo tick — mesmo
   // raciocínio do `enviandoRef` do PrintConfirmModal.
   const avulsoBusyRef = useRef(false);
+  // Lotes com impressão em curso (trava ligada ANTES do 1º await: duplo clique).
+  const lotesOcupadosRef = useRef(new Set<string>());
   // Impressão DIRETA em andamento (EPC do Nexus, ZPL pelo app): progresso e
-  // botão Interromper. Uma por estação (a trava real é do módulo).
+  // botão Interromper vêm do store do módulo (sobrevive à remontagem).
+  const direto = useEstadoDireto();
   // EPCs que saíram da impressora e ainda não subiram pro Nexus (storage durável).
   const [presos, setPresos] = useState(() => contarPresos());
-  const [direto, setDireto] = useState<{
-    rotulo: string;
-    feitas: number;
-    total: number;
-    interrompendo: boolean;
-  } | null>(null);
   const [query, setQuery] = useState("");
   // Total real de pendentes no servidor — pode ser maior que o que a fila
   // mostra (MAX_VISIBLE). Alimenta o aviso "mostrando N de TOTAL".
@@ -461,8 +462,12 @@ export function BatchBrowser({
     [load, operatorId, operatorEmail],
   );
 
-  const confirmAndPrint = useCallback(
-    async (marginConfig: ApplyMarginInput, override?: PrintOverride) => {
+  const imprimirLote = useCallback(
+    async (
+      marginConfig: ApplyMarginInput,
+      override: PrintOverride | undefined,
+      destino: string | null,
+    ) => {
       const resolved = pendingConfirm;
       if (!resolved) return;
       setPendingConfirm(null);
@@ -488,12 +493,10 @@ export function BatchBrowser({
       }
       const totalRequested = items.reduce((sum, i) => sum + i.quantity, 0);
 
-      // Caminho opt-in por PC: o Nexus aloca os EPCs e o app imprime direto.
-      const destino = destinoDireto();
+      // Caminho opt-in por PC: o Nexus aloca os EPCs e o app imprime direto
+      // (a reserva da estação já foi feita pelo `confirmAndPrint`).
       if (destino) {
-        const bloqueio = impressaoDiretaEmAndamento()
-          ? "Já existe uma impressão direta em andamento nesta estação."
-          : await prepararDireto();
+        const bloqueio = await prepararDireto();
         if (bloqueio) {
           setPresos(contarPresos());
           setErrors((m) => new Map(m).set(batch.id, bloqueio));
@@ -529,17 +532,11 @@ export function BatchBrowser({
       try {
         let result;
         if (destino) {
-          setDireto({
-            rotulo: `lote ${batch.batch_code}`,
-            feitas: 0,
-            total: totalRequested,
-            interrompendo: false,
-          });
           result = await imprimirDireto({
             jobId,
             destino,
-            onProgresso: (feitas, total) =>
-              setDireto((d) => (d ? { ...d, feitas, total } : d)),
+            rotulo: `lote ${batch.batch_code}`,
+            totalEsperado: totalRequested,
           });
         } else {
           result = await itagPrintJob({
@@ -642,7 +639,6 @@ export function BatchBrowser({
           details: { error: msg },
         });
       } finally {
-        setDireto(null);
         setPrinting((m) => {
           const next = new Map(m);
           next.delete(batch.id);
@@ -654,6 +650,36 @@ export function BatchBrowser({
     [pendingConfirm, stationId, operatorId, operatorEmail, load],
   );
 
+  // Trava de reentrância e reserva da estação ANTES do primeiro await.
+  const confirmAndPrint = useCallback(
+    async (marginConfig: ApplyMarginInput, override?: PrintOverride) => {
+      const resolved = pendingConfirm;
+      if (!resolved) return;
+      const id = resolved.batch.id;
+      if (lotesOcupadosRef.current.has(id)) return;
+      lotesOcupadosRef.current.add(id);
+      const destino = destinoDireto();
+      let reservado = false;
+      try {
+        if (destino) {
+          reservado = reservarDireto();
+          if (!reservado) {
+            setPendingConfirm(null);
+            setErrors((m) =>
+              new Map(m).set(id, "Já existe uma impressão direta em andamento nesta estação."),
+            );
+            return;
+          }
+        }
+        await imprimirLote(marginConfig, override, destino);
+      } finally {
+        if (reservado) liberarDireto();
+        lotesOcupadosRef.current.delete(id);
+      }
+    },
+    [pendingConfirm, imprimirLote],
+  );
+
   // Impressão AVULSA: mesmo pipeline de cima (createPrintJob → iTAG →
   // saveEpcInventory → concluir/falhar), só que com `produtoId` em vez de
   // `batchId` e SEM o carimbo de `markBatchRfidPrinted` — não há lote pra
@@ -663,21 +689,17 @@ export function BatchBrowser({
   // `avulsoBusyRef`/`avulsoPrinting` abaixo que impede a operadora de reabrir
   // o modal e mandar a MESMA quantidade duas vezes enquanto o job anterior
   // ainda está em voo (review 22/09).
-  const handleAvulsoConfirm = useCallback(
-    async ({ produtoId, produtoNome, items }: AvulsoPrintResult) => {
-      if (avulsoBusyRef.current) return;
-      const destino = destinoDireto();
+  const imprimirAvulso = useCallback(
+    async ({ produtoId, produtoNome, items }: AvulsoPrintResult, destino: string | null) => {
       if (destino) {
-        const bloqueio = impressaoDiretaEmAndamento()
-          ? "Já existe uma impressão direta em andamento nesta estação."
-          : await prepararDireto();
+        const bloqueio = await prepararDireto();
         if (bloqueio) {
           setPresos(contarPresos());
+          avulsoBusyRef.current = false;
           void avisar(bloqueio);
           return;
         }
       }
-      avulsoBusyRef.current = true;
       setAvulsoOpen(false);
       const totalRequested = items.reduce((sum, i) => sum + i.quantity, 0);
       setAvulsoPrinting({ produtoNome, total: totalRequested, startedAt: Date.now() });
@@ -706,17 +728,11 @@ export function BatchBrowser({
       try {
         let result;
         if (destino) {
-          setDireto({
-            rotulo: `"${produtoNome}"`,
-            feitas: 0,
-            total: totalRequested,
-            interrompendo: false,
-          });
           result = await imprimirDireto({
             jobId,
             destino,
-            onProgresso: (feitas, total) =>
-              setDireto((d) => (d ? { ...d, feitas, total } : d)),
+            rotulo: `"${produtoNome}"`,
+            totalEsperado: totalRequested,
           });
         } else {
           result = await itagPrintJob({
@@ -779,13 +795,36 @@ export function BatchBrowser({
           details: { produtoId, produtoNome, error: msg, avulso: true },
         });
       } finally {
-        setDireto(null);
         avulsoBusyRef.current = false;
         setAvulsoPrinting(null);
         load(false);
       }
     },
     [stationId, operatorId, operatorEmail, load],
+  );
+
+  // Trava e reserva da estação ANTES do primeiro await (duplo clique não cria dois jobs).
+  const handleAvulsoConfirm = useCallback(
+    async (input: AvulsoPrintResult) => {
+      if (avulsoBusyRef.current) return;
+      avulsoBusyRef.current = true;
+      const destino = destinoDireto();
+      let reservado = false;
+      try {
+        if (destino) {
+          reservado = reservarDireto();
+          if (!reservado) {
+            void avisar("Já existe uma impressão direta em andamento nesta estação.");
+            return;
+          }
+        }
+        await imprimirAvulso(input, destino);
+      } finally {
+        if (reservado) liberarDireto();
+        avulsoBusyRef.current = false;
+      }
+    },
+    [avisar, imprimirAvulso],
   );
 
   // Reimpressão: limpa a estampa e o lote volta pra fila. Pro caso de job
@@ -1129,6 +1168,11 @@ export function BatchBrowser({
   const handleCancelJob = useCallback(async (job: RfidPrintJob) => {
     // Job direto com EPC por registrar: registra primeiro; se não subiu, não cancela
     // (o servidor apagaria o EPC de etiqueta que já saiu).
+    const recusa = recusaCancelarJobDireto(job.id);
+    if (recusa) {
+      void avisar(recusa);
+      return;
+    }
     if (temPendencia(job.id)) {
       await registrarPendentes().catch(() => undefined);
       setPresos(contarPresos());
@@ -1264,10 +1308,7 @@ export function BatchBrowser({
             <button
               type="button"
               disabled={direto.interrompendo}
-              onClick={() => {
-                interromperImpressaoDireta();
-                setDireto((d) => (d ? { ...d, interrompendo: true } : d));
-              }}
+              onClick={() => interromperImpressaoDireta()}
             >
               {direto.interrompendo ? "Interrompendo…" : "Interromper"}
             </button>

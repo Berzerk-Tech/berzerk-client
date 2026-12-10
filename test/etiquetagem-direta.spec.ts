@@ -13,8 +13,16 @@ import {
   executarImpressaoDireta,
   imprimirDireto,
   mensagemErroDireta,
+  liberarDireto,
+  reservarDireto,
+  descricaoDaEtiqueta,
+  validarAlocacao,
+  estadoDireto,
+  recusaCancelarJobDireto,
+  interromperImpressaoDireta,
   type DiretoDeps,
 } from "../src/lib/etiquetagemDireta";
+import { encodeSgtin96, serialNexus } from "../src/lib/sgtin";
 import { getDeviceConfig, setEtiquetagemDireta } from "../src/lib/devices";
 import {
   contarPresos,
@@ -32,13 +40,17 @@ beforeEach(() => {
   localStorage.clear();
 });
 
+const EAN = "7896077967424";
+const epcDe = (n: number) =>
+  encodeSgtin96({ ean13: EAN, serial: serialNexus({ digito13: 4, seq: n }) });
+
 function etiquetas(n: number, jaImpressas = 0): EtiquetaAlocada[] {
   return Array.from({ length: n }, (_, i) => ({
     ordem: i + 1,
-    epc: (i + 1).toString(16).toUpperCase().padStart(24, "0"),
-    ean13: "7896077967424",
+    epc: epcDe(i + 1),
+    ean13: EAN,
     sku: "SKU",
-    tamanho: "M",
+    tamanho: i % 2 === 0 ? "P" : "M",
     descricao: "x".repeat(100),
     impressoEm: i < jaImpressas ? "2026-12-10T10:00:00Z" : null,
   }));
@@ -73,8 +85,8 @@ describe("executarImpressaoDireta", () => {
     expect(r).toMatchObject({ parada: "completo", impressas: 60, total: 60, semRegistro: 0 });
     expect(log[0]).toBe("alocar");
     const enviados = log.filter((l) => l.startsWith("enviar:"));
-    expect(enviados[0]).toBe("enviar:000000000000000000000001");
-    expect(enviados[59]).toBe("enviar:00000000000000000000003C");
+    expect(enviados[0]).toBe(`enviar:${epcDe(1)}`);
+    expect(enviados[59]).toBe(`enviar:${epcDe(60)}`);
     expect(log.filter((l) => l.startsWith("confirmar:"))).toEqual([
       `confirmar:${CONFIRMAR_A_CADA}`,
       `confirmar:${CONFIRMAR_A_CADA}`,
@@ -85,7 +97,7 @@ describe("executarImpressaoDireta", () => {
     expect(progresso.at(-1)).toBe(60);
   });
 
-  it("trunca a descrição a 80 e manda confirmar:false", async () => {
+  it("trunca a descrição a 80 (e manda confirmar:false)", async () => {
     const { deps } = montar(1);
     await executarImpressaoDireta({ jobId: "j", destino: "tcp:h", sinal: { interrompido: false } }, deps);
     const [destino, et] = (deps.enviar as ReturnType<typeof vi.fn>).mock.calls[0];
@@ -101,34 +113,24 @@ describe("executarImpressaoDireta", () => {
     expect(r).toMatchObject({ parada: "completo", impressas: 10, total: 10 });
   });
 
-  it("erro de impressão: 1 nova tentativa, depois para e confirma o que saiu", async () => {
+  it("erro de impressão: SEM nova tentativa, para, registra a que falhou e diz o que faltou", async () => {
     const { deps, log } = montar(5);
     let chamadas = 0;
     (deps.enviar as ReturnType<typeof vi.fn>).mockImplementation(async (_d, et) => {
       chamadas++;
-      if (et.epcHex.endsWith("3")) throw new Error("sem papel");
+      if (et.epcHex === epcDe(3)) throw new Error("sem papel");
       log.push(`enviar:${et.epcHex}`);
     });
     const r = await executarImpressaoDireta({ jobId: "j", destino: "d", sinal: { interrompido: false } }, deps);
-    expect(chamadas).toBe(4); // 1, 2, 3 (falha) e a nova tentativa do 3
-    expect(deps.esperar).toHaveBeenCalledWith(1000);
-    // a etiqueta 3 (falhou 2x) fica marcada e é registrada: não dá pra saber se saiu
-    expect(r).toMatchObject({ parada: "erro_impressao", impressas: 3, total: 5, erro: "sem papel" });
+    expect(chamadas).toBe(3); // 1, 2 e 3 (falhou): nada de reenvio
+    expect(deps.esperar).not.toHaveBeenCalled();
+    // a 3 (falhou) pode ter saído: fica marcada e é registrada
+    expect(r).toMatchObject({ parada: "erro_impressao", impressas: 3, total: 5 });
+    expect(r.erro).toContain("sem papel");
+    expect(r.erro).toContain("Confira se a última etiqueta saiu");
     expect(log.at(-1)).toBe("confirmar:3");
+    expect(r.faltaram).toEqual({ M: 1, P: 1 });
     expect(contarPresos()).toBe(0);
-  });
-
-  it("tentativa única que funciona na segunda não para o job", async () => {
-    const { deps } = montar(2);
-    let primeira = true;
-    (deps.enviar as ReturnType<typeof vi.fn>).mockImplementation(async () => {
-      if (primeira) {
-        primeira = false;
-        throw new Error("engasgou");
-      }
-    });
-    const r = await executarImpressaoDireta({ jobId: "j", destino: "d", sinal: { interrompido: false } }, deps);
-    expect(r.parada).toBe("completo");
   });
 
   it("interromper para depois da etiqueta em curso e confirma", async () => {
@@ -136,12 +138,13 @@ describe("executarImpressaoDireta", () => {
     const sinal = { interrompido: false };
     (deps.enviar as ReturnType<typeof vi.fn>).mockImplementation(async (_d, et) => {
       log.push(`enviar:${et.epcHex}`);
-      if (et.epcHex.endsWith("3")) sinal.interrompido = true;
+      if (et.epcHex === epcDe(3)) sinal.interrompido = true;
     });
     const r = await executarImpressaoDireta({ jobId: "j", destino: "d", sinal }, deps);
     expect(r).toMatchObject({ parada: "interrompido", impressas: 3, total: 10 });
     expect(log.filter((l) => l.startsWith("enviar:"))).toHaveLength(3);
     expect(log.at(-1)).toBe("confirmar:3");
+    expect(r.faltaram).toEqual({ M: 4, P: 3 });
   });
 
   it("falha de rede no impressos: 3 tentativas e para de imprimir", async () => {
@@ -176,19 +179,15 @@ describe("imprimirDireto (formato do caminho iTAG)", () => {
     const r = await imprimirDireto({ jobId: "j", destino: "d" }, deps);
     expect(r).toMatchObject({ success: false });
     expect((r as { error: string }).error).toContain("1 de 4 impressas");
+    expect((r as { error: string }).error).toContain("Faltaram: M 2, P 1.");
   });
 
-  it("recusa dois jobs diretos ao mesmo tempo", async () => {
-    const { deps } = montar(2);
-    let solta!: () => void;
-    (deps.alocar as ReturnType<typeof vi.fn>).mockImplementation(
-      () => new Promise((res) => (solta = () => res(etiquetas(2)))),
-    );
-    const a = imprimirDireto({ jobId: "j", destino: "d" }, deps);
-    const b = await imprimirDireto({ jobId: "k", destino: "d" }, deps);
-    expect(b).toMatchObject({ success: false });
-    solta();
-    expect(await a).toMatchObject({ success: true });
+  it("uma impressão direta por vez: a reserva é tomada antes do 1º await", () => {
+    expect(reservarDireto()).toBe(true);
+    expect(reservarDireto()).toBe(false);
+    liberarDireto();
+    expect(reservarDireto()).toBe(true);
+    liberarDireto();
   });
 });
 
@@ -198,7 +197,16 @@ describe("mensagens de erro", () => {
       "A impressão direta está desligada no Nexus.",
     );
     expect(mensagemErroDireta(new ApiError(422, "x", { error: "job_grande_demais", maximo: 5000 }))).toContain("5000");
-    expect(mensagemErroDireta(new ApiError(400, "validation"))).toContain("ainda não tem a impressão direta");
+    expect(
+      mensagemErroDireta(new ApiError(400, "validation", { message: ["property emissor should not exist"] })),
+    ).toContain("ainda não tem a impressão direta");
+    // 400 sem relação com o campo: mostra o erro do servidor
+    expect(mensagemErroDireta(new ApiError(400, "itens inválidos", { message: "itens inválidos" }))).toBe(
+      "itens inválidos",
+    );
+    expect(
+      mensagemErroDireta(new ApiError(409, "x", { error: "job_aberto_outro_emissor", jobId: "a", emissor: "itag" })),
+    ).toContain("impressão em aberto pelo outro caminho");
   });
 });
 
@@ -318,7 +326,7 @@ describe("pendências duráveis (EPC que saiu nunca é apagado)", () => {
     const { deps } = montar(2);
     let viuNoStorage = false;
     (deps.enviar as ReturnType<typeof vi.fn>).mockImplementation(async (_d, et) => {
-      if (et.epcHex.endsWith("1")) viuNoStorage = presosDoJob("j") >= 1;
+      if (et.epcHex === epcDe(1)) viuNoStorage = presosDoJob("j") >= 1;
     });
     await executarImpressaoDireta({ jobId: "j", destino: "d", sinal: { interrompido: false } }, deps);
     expect(viuNoStorage).toBe(true);
@@ -333,5 +341,130 @@ describe("pendências duráveis (EPC que saiu nunca é apagado)", () => {
     vi.mocked(apiRequest).mockResolvedValue({ impressas: 1, total: 1 });
     expect(await prepararDireto()).toBeNull();
     expect(temPendencia("preso")).toBe(false);
+  });
+});
+
+
+describe("revisão: cancelar, descartes, storage, validação, estado", () => {
+  it("descarte definitivo no job nunca é sucesso: erro próprio, nada de markDone, EPCs no log", async () => {
+    const { deps } = montar(3);
+    deps.confirmar = vi.fn(async () => {
+      throw new ApiError(409, "job_fechado", { error: "job_fechado" });
+    });
+    const r = await imprimirDireto({ jobId: "j", destino: "d" }, deps);
+    expect(r.success).toBe(false);
+    expect((r as { error: string }).error).toContain("3 etiquetas impressas não puderam ser registradas no Nexus");
+    expect((r as { error: string }).error).toContain("Avise a T.I. antes de usar essas etiquetas.");
+    expect((r as { jobAberto?: boolean }).jobAberto).toBeUndefined();
+    expect(contarPresos()).toBe(0);
+    const logs = vi.mocked(apiRequest).mock.calls.filter((c) => c[0] === "/etiquetagem/log");
+    expect(logs.length).toBeGreaterThan(0);
+    const body = logs.at(-1)![1]?.body as { details?: { total?: number; epcs?: string[] } };
+    expect(JSON.stringify(body)).toContain("pendencia_descartada");
+  });
+
+  it("flush devolve por job subiram/presos/descartados; desfecho 'concluir' com descarte vira falhar", async () => {
+    marcarEnviando("a", "AA");
+    marcarEnviando("b", "BB");
+    definirDesfecho("b", { tipo: "concluir", impressas: 1 });
+    const f: FlushDeps = {
+      confirmar: vi.fn(async (j: string) => {
+        if (j === "b") throw new ApiError(422, "epc_fora_do_job", { error: "epc_fora_do_job" });
+      }),
+      concluir: vi.fn(async () => {}),
+      falhar: vi.fn(async () => {}),
+    };
+    const r = await registrarPendentes(f);
+    expect(r.jobs.a).toMatchObject({ subiram: 1, presos: 0, descartados: [] });
+    expect(r.jobs.b).toMatchObject({ subiram: 0, descartados: ["BB"] });
+    expect(f.concluir).not.toHaveBeenCalled();
+    expect(f.falhar).toHaveBeenCalledWith("b", expect.stringContaining("não puderam ser registradas"));
+  });
+
+  it("storage que não grava: marcarEnviando lança e NENHUMA etiqueta é enviada", async () => {
+    const { deps } = montar(3);
+    const spy = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    try {
+      const r = await executarImpressaoDireta({ jobId: "j", destino: "d", sinal: { interrompido: false } }, deps);
+      expect(deps.enviar).not.toHaveBeenCalled();
+      expect(r.parada).toBe("erro_impressao");
+      expect(r.erro).toContain("Sem espaço pra guardar o controle da impressão neste PC");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("a confirmação usa a lista em memória dos enviados (mesmo se o storage for apagado no meio)", async () => {
+    const { deps } = montar(3);
+    (deps.enviar as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+      localStorage.clear();
+    });
+    await executarImpressaoDireta({ jobId: "j", destino: "d", sinal: { interrompido: false } }, deps);
+    const confirmados = (deps.confirmar as ReturnType<typeof vi.fn>).mock.calls.flatMap((c) => c[1]);
+    expect(confirmados).toEqual([epcDe(1), epcDe(2), epcDe(3)]);
+  });
+
+  describe("validarAlocacao", () => {
+    const boas = () => etiquetas(3);
+    it("aceita alocação boa", () => {
+      expect(() => validarAlocacao(boas(), 3)).not.toThrow();
+    });
+    it.each([
+      ["EPC malformado", (e: EtiquetaAlocada[]) => void (e[0].epc = "XYZ")],
+      ["EPC minúsculo", (e: EtiquetaAlocada[]) => void (e[0].epc = e[0].epc.toLowerCase())],
+      ["EAN malformado", (e: EtiquetaAlocada[]) => void (e[1].ean13 = "123")],
+      ["EAN diferente do EPC", (e: EtiquetaAlocada[]) => void (e[1].ean13 = "7896077967422")],
+      ["EPC fora do layout Nexus", (e: EtiquetaAlocada[]) => void (e[2].epc = "3035E2057C230E800000306C")],
+      ["EPC repetido", (e: EtiquetaAlocada[]) => void (e[1] = { ...e[1], epc: e[0].epc })],
+      ["ordem repetida", (e: EtiquetaAlocada[]) => void (e[1].ordem = e[0].ordem)],
+    ])("recusa: %s", (_n, mexer) => {
+      const e = boas();
+      mexer(e);
+      expect(() => validarAlocacao(e, 3)).toThrow(/Alocação do Nexus inválida/);
+    });
+    it("recusa quantidade diferente do total do job", () => {
+      expect(() => validarAlocacao(boas(), 5)).toThrow(/vieram 3/);
+    });
+    it("alocação inválida: ZERO etiquetas enviadas", async () => {
+      const { deps } = montar(3);
+      (deps.alocar as ReturnType<typeof vi.fn>).mockResolvedValue(
+        etiquetas(3).map((e, i) => (i === 1 ? { ...e, epc: "ZZ" } : e)),
+      );
+      const r = await imprimirDireto({ jobId: "j", destino: "d", totalEsperado: 3 }, deps);
+      expect(deps.enviar).not.toHaveBeenCalled();
+      expect(r).toMatchObject({ success: false });
+      expect((r as { jobAberto?: boolean }).jobAberto).toBeUndefined();
+    });
+  });
+
+  it("descrição: code points, sem ^ e ~, sku se vazia", () => {
+    const base = { sku: "SKU-9", ean13: EAN };
+    expect(descricaoDaEtiqueta({ ...base, descricao: "a^b~c" })).toBe("abc");
+    expect(descricaoDaEtiqueta({ ...base, descricao: "^~" })).toBe("SKU-9");
+    const emoji = "😀".repeat(100);
+    const d = descricaoDaEtiqueta({ ...base, descricao: emoji });
+    expect(Array.from(d)).toHaveLength(80);
+    expect(d.includes("\uFFFD")).toBe(false);
+  });
+
+  it("estado da impressão vive no módulo: progresso e interrompendo, limpo no fim", async () => {
+    const { deps } = montar(3);
+    let visto: ReturnType<typeof estadoDireto> = null;
+    (deps.enviar as ReturnType<typeof vi.fn>).mockImplementation(async (_d, et) => {
+      if (et.epcHex === epcDe(2)) {
+        // ✕ do job que está imprimindo aqui é recusado; o de outro job não
+        expect(recusaCancelarJobDireto("j")).toBe("Interrompa a impressão antes de cancelar.");
+        expect(recusaCancelarJobDireto("outro")).toBeNull();
+        interromperImpressaoDireta();
+        visto = estadoDireto();
+      }
+    });
+    const r = await imprimirDireto({ jobId: "j", destino: "d", rotulo: "lote 1", totalEsperado: 3 }, deps);
+    expect(visto).toMatchObject({ jobId: "j", rotulo: "lote 1", interrompendo: true, total: 3 });
+    expect(r).toMatchObject({ success: false });
+    expect((r as { error: string }).error).toContain("interrompido pelo operador");
+    expect(estadoDireto()).toBeNull();
   });
 });

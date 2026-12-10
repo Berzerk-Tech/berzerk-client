@@ -238,7 +238,7 @@ fn enviar_fila(nome: &str, dados: &[u8]) -> Result<(), String> {
     let erro_os = || std::io::Error::last_os_error().to_string();
 
     let nome_w = largo(nome);
-    let mut doc_nome = largo("Berzerk Client - etiqueta RFID (teste)");
+    let mut doc_nome = largo("Berzerk Client etiqueta RFID");
     let mut tipo = largo("RAW");
     let tamanho = u32::try_from(dados.len()).map_err(|_| "job grande demais".to_string())?;
 
