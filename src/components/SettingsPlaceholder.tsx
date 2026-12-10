@@ -554,7 +554,8 @@ function ReaderCard({
                 NÃO devolve o modo sozinho: pra voltar ao teclado, CapsLock 5 vezes com a porta livre, ou
                 $off num terminal serial. Sem a porta informada, só acha mesas que se identificam como
                 Acura/HexaPad/ThingMagic. Feche qualquer outro programa que use a porta. Potência de 5 a 15
-                dBm (acima disso a mesa precisa de alimentação extra). Ainda não testado em bancada.
+                dBm (acima disso a mesa precisa de alimentação extra). Validado em bancada em 10/12/2026 com uma
+                peça; pilha densa ainda não testada.
               </div>
             </>
           )}
@@ -815,6 +816,8 @@ function RestReadTest({ host }: { host: string }) {
       while (!stopped && Date.now() < until) {
         try {
           const poll = await pollItagTags(host);
+          // Poll ok: erro de conexão anterior (ex.: porta errada) já não vale.
+          setError(null);
           setRaw((prev) => {
             const line = poll.raw_preview.trim() || "(vazio)";
             return prev[prev.length - 1] === line ? prev : [...prev.slice(-19), line];
@@ -1365,7 +1368,7 @@ function ImpressoraRfidTesteCard() {
     <div style={configCard}>
       <div style={portError}>
         Ferramenta de teste: grava o EPC no chip e imprime 1 etiqueta direto na Printronix T820. A
-        etiquetagem oficial continua pela iTAG. Ainda não testado em hardware.
+        etiquetagem oficial continua pela iTAG.
       </div>
 
       <Field
