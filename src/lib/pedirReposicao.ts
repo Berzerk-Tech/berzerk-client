@@ -20,26 +20,34 @@ export function itensPediveis(c: Pick<CatalogoReposicao, "itens" | "pickingDispo
   return c.itens.filter((i) => i.estado === "ativo" && (!c.pickingDisponivel || i.picking > 0));
 }
 
-/** Quanto ainda dá pra pedir deste produto (múltiplo de 10, nunca negativo). */
+/**
+ * Quanto ainda dá pra pedir deste produto: o que FALTA do picking (picking − já pedido), nunca
+ * negativo. Antes era arredondado pra 10 (09/12, Lucas): picking 3 obrigava a pedir 10. Agora o
+ * último pacote fecha só o que falta — o Nexus aceita quebrado quando fecha o picking.
+ */
 export function maximoDoCard(item: ItemCatalogoReposicao, pickingDisponivel: boolean): number {
   if (!pickingDisponivel) return TETO_SEM_PICKING;
-  const folga = item.limite - item.pendenteQtd;
-  return Math.max(0, Math.floor(folga / PACOTE_REPOSICAO) * PACOTE_REPOSICAO);
+  return Math.max(0, Math.min(item.picking, item.limite) - item.pendenteQtd);
 }
 
-/** Carrinho: produtoId → peças (múltiplos de 10). */
+/** Carrinho: produtoId → peças (pacotes de 10; o último pode ser quebrado, = o que falta). */
 export type Carrinho = Record<string, number>;
 
+/** +10, parando no que falta: precisa 3 → 3; precisa 23 → 10, 20, 23. */
 export function somarPacote(carrinho: Carrinho, item: ItemCatalogoReposicao, pickingDisponivel: boolean): Carrinho {
   const atual = carrinho[item.produtoId] ?? 0;
-  if (atual + PACOTE_REPOSICAO > maximoDoCard(item, pickingDisponivel)) return carrinho;
-  return { ...carrinho, [item.produtoId]: atual + PACOTE_REPOSICAO };
+  const prox = Math.min(atual + PACOTE_REPOSICAO, maximoDoCard(item, pickingDisponivel));
+  if (prox <= atual) return carrinho;
+  return { ...carrinho, [item.produtoId]: prox };
 }
 
+/** −10; do quebrado volta pro pacote cheio de baixo (23 → 20, 3 → sai). */
 export function tirarPacote(carrinho: Carrinho, produtoId: string): Carrinho {
   const atual = carrinho[produtoId] ?? 0;
   const { [produtoId]: _, ...resto } = carrinho;
-  return atual - PACOTE_REPOSICAO > 0 ? { ...resto, [produtoId]: atual - PACOTE_REPOSICAO } : resto;
+  const resto10 = atual % PACOTE_REPOSICAO;
+  const novo = resto10 > 0 ? atual - resto10 : atual - PACOTE_REPOSICAO;
+  return novo > 0 ? { ...resto, [produtoId]: novo } : resto;
 }
 
 /** Catálogo novo: encosta o carrinho no novo máximo e tira o que sumiu/zerou. */
@@ -50,7 +58,8 @@ export function ajustarCarrinho(carrinho: Carrinho, c: Pick<CatalogoReposicao, "
   for (const [id, qtd] of Object.entries(carrinho)) {
     const item = porId.get(id);
     const max = item && item.estado === "ativo" ? maximoDoCard(item, c.pickingDisponivel) : 0;
-    const q = Math.min(qtd, max);
+    // Quebrado só vale fechando o que falta: se o que falta cresceu, sobe pro pacote cheio.
+    const q = qtd % PACOTE_REPOSICAO === 0 ? Math.min(qtd, max) : Math.min(max, Math.ceil(qtd / PACOTE_REPOSICAO) * PACOTE_REPOSICAO);
     if (q > 0) novo[id] = q;
     if (q !== qtd) mudou = true;
   }

@@ -4,7 +4,7 @@
 // o que tirar no Nexus". A tela é `FiltroGalpaoModal.tsx`.
 import type { ExclusaoGlobal } from "../services/exclusoesGlobais";
 import { QUEUES, queueFor } from "./filas";
-import { chaveMisto } from "./mistos";
+import { chaveMisto, produtoDe } from "./mistos";
 
 export type TamanhoGalpao = (typeof QUEUES)[number];
 export const TAMANHOS_GALPAO: readonly TamanhoGalpao[] = QUEUES;
@@ -21,11 +21,42 @@ function bucketDoTermo(t: Pick<ExclusaoGlobal, "tamanho">): TamanhoGalpao | null
   return (TAMANHOS_GALPAO as readonly string[]).includes(q) ? (q as TamanhoGalpao) : null;
 }
 
+/**
+ * Nome do produto de um termo, sem o tamanho no fim. O app antigo gravava o nome
+ * do item ("Oversized - Symbol Terra - G" + tamanho G); sem isso o termo virava
+ * um "produto" à parte, sem foto, em vez de cair na linha do produto.
+ */
+export function produtoDoTermo(t: Pick<ExclusaoGlobal, "produto" | "tamanho">): string {
+  return t.tamanho ? produtoDaTela(t.produto, t.tamanho) : t.produto.trim();
+}
+
+const escapar = (s: string) => s.replace(/[^A-Za-z0-9]/g, "\\$&");
+
+/**
+ * Nome do produto pra AGRUPAR na tela: `produtoDe` (tira o tamanho do fim) e, se
+ * o tamanho estiver no meio com a cor depois ("Oversized - Shura - GG - Branca"),
+ * tira esse pedaço também → "Oversized - Shura - Branca". Só exibição: pro Nexus
+ * vai sempre o nome que ele conhece (o tamanho no meio ele não tira).
+ */
+export function produtoDaTela(nome: string, ...tamanhos: (string | null | undefined)[]): string {
+  const original = nome.trim();
+  for (const tam of tamanhos) {
+    const t = tam?.trim();
+    if (!t) continue;
+    const base = produtoDe(original, t);
+    if (base !== original) return base;
+    const meio = original.replace(new RegExp(`\\s+-\\s+${escapar(t)}(?=\\s+-\\s+\\S)`, "i"), "").trim();
+    if (meio && meio !== original) return meio;
+  }
+  return original;
+}
+
 /** Pares que um termo do galpão cobre: o tamanho dele, ou os 5 quando ele não tem tamanho. */
 export function paresDoTermo(t: Pick<ExclusaoGlobal, "produto" | "tamanho">): string[] {
   const q = bucketDoTermo(t);
   const tams = t.tamanho ? (q ? [q] : []) : TAMANHOS_GALPAO;
-  return tams.map((tam) => chavePar(t.produto, tam));
+  const produto = produtoDoTermo(t);
+  return tams.map((tam) => chavePar(produto, tam));
 }
 
 /** O que está em falta hoje no Nexus, como pares produto × tamanho. */
@@ -39,7 +70,7 @@ export type PlanoGalpao = {
   /** Termos a tirar (devolver à fila). */
   remover: ExclusaoGlobal[];
   /** Pares a marcar: `produto` é o nome de exibição. */
-  adicionar: { produto: string; tamanho: TamanhoGalpao }[];
+  adicionar: { produto: string; tamanho: TamanhoGalpao; par: string }[];
 };
 
 /**
@@ -69,7 +100,8 @@ export function planejarGalpao(
     const i = par.lastIndexOf("|");
     const chave = par.slice(0, i);
     const tamanho = par.slice(i + 1) as TamanhoGalpao;
-    adicionar.push({ produto: nomes.get(chave) ?? chave, tamanho });
+    // `nomes` pode trazer o nome do Nexus por par (cor depois do tamanho); senão o do produto.
+    adicionar.push({ produto: nomes.get(par) ?? nomes.get(chave) ?? chave, tamanho, par });
   }
   return { remover, adicionar };
 }
@@ -87,6 +119,13 @@ export function presosPorPar(termos: readonly ExclusaoGlobal[]): Map<string, num
     for (const p of paresDoTermo(t)) out.set(p, (out.get(p) ?? 0) + n);
   }
   return out;
+}
+
+/** Tipo do produto pro filtro da tela: a primeira palavra do nome ("Oversized - Byakko" → "Oversized"). */
+export function tipoDoProduto(nome: string): string {
+  const w = nome.trim().split(/[\s\-–]+/)[0] ?? "";
+  if (!w) return "Outros";
+  return w.charAt(0).toLocaleUpperCase("pt-BR") + w.slice(1).toLocaleLowerCase("pt-BR");
 }
 
 /** Usuário que pode abrir o filtro: curadoria da separação ou admin. Mesma regra do Nexus (trava "só a supervisão"). */

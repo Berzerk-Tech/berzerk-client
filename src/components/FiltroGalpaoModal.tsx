@@ -23,6 +23,9 @@ import {
   pedidosTravados,
   planejarGalpao,
   presosPorPar,
+  produtoDaTela,
+  produtoDoTermo,
+  tipoDoProduto,
   type TamanhoGalpao,
 } from "../lib/filtroGalpao";
 
@@ -34,6 +37,8 @@ type Produto = {
   imagem: string | null;
   /** Pedidos LIVRES na fila por tamanho (os presos vêm da lista do galpão). */
   pedidos: Partial<Record<TamanhoGalpao, number>>;
+  /** Nome que o Nexus usa pra esse tamanho, quando difere do `nome` (cor depois do tamanho). */
+  nexus: Partial<Record<TamanhoGalpao, string>>;
 };
 
 type Props = {
@@ -57,6 +62,7 @@ export function FiltroGalpaoModal({ exclusoesIniciais, canal, onSalvando, onApli
   const [tam, setTam] = useState<TamanhoGalpao>("G");
   const [busca, setBusca] = useState("");
   const [soFalta, setSoFalta] = useState(false);
+  const [tipo, setTipo] = useState<string | null>(null);
   const [aplicando, setAplicando] = useState(false);
 
   const termos = useMemo(() => lista?.termos ?? [], [lista]);
@@ -90,9 +96,11 @@ export function FiltroGalpaoModal({ exclusoesIniciais, canal, onSalvando, onApli
           const r = await getQueueProducts({ mode: "normal", size: q, sizes, canal });
           if (!vivo) return;
           for (const p of r.products) {
-            const nome = p.produto?.trim() || produtoDe(p.nome, p.tamanho);
+            const doNexus = p.produto?.trim() || produtoDe(p.nome, p.tamanho);
+            const nome = produtoDaTela(doNexus, p.tamanho, q);
             const chave = chaveMisto(nome);
-            const atual = porChave.get(chave) ?? { chave, nome, imagem: null, pedidos: {} };
+            const atual = porChave.get(chave) ?? { chave, nome, imagem: null, pedidos: {}, nexus: {} };
+            if (doNexus !== nome) atual.nexus[q] = atual.nexus[q] ?? doNexus;
             atual.imagem = atual.imagem ?? p.imagemUrl;
             atual.pedidos[q] = (atual.pedidos[q] ?? 0) + p.pedidos;
             porChave.set(chave, atual);
@@ -112,12 +120,31 @@ export function FiltroGalpaoModal({ exclusoesIniciais, canal, onSalvando, onApli
   const todos = useMemo(() => {
     const m = new Map<string, Produto>((produtos ?? []).map((p) => [p.chave, p]));
     for (const t of termos) {
-      const chave = chaveMisto(t.produto);
-      if (!m.has(chave)) m.set(chave, { chave, nome: t.produto, imagem: null, pedidos: {} });
+      const nome = produtoDoTermo(t);
+      const chave = chaveMisto(nome);
+      if (!m.has(chave)) m.set(chave, { chave, nome, imagem: null, pedidos: {}, nexus: {} });
     }
     return [...m.values()];
   }, [produtos, termos]);
-  const nomes = useMemo(() => new Map(todos.map((p) => [p.chave, p.nome])), [todos]);
+  // chave → nome; e par → nome do Nexus quando o tamanho fica no meio do nome.
+  const nomes = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const p of todos) {
+      m.set(p.chave, p.nome);
+      for (const [t, n] of Object.entries(p.nexus)) if (n) m.set(chavePar(p.nome, t as TamanhoGalpao), n);
+    }
+    return m;
+  }, [todos]);
+  const porChave = useMemo(() => new Map(todos.map((p) => [p.chave, p])), [todos]);
+  // Tipos de produto (Oversized, Regata…) pra filtrar a lista, do mais comum pro menos.
+  const tipos = useMemo(() => {
+    const c = new Map<string, number>();
+    for (const p of todos) {
+      const t = tipoDoProduto(p.nome);
+      c.set(t, (c.get(t) ?? 0) + 1);
+    }
+    return [...c.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "pt-BR"));
+  }, [todos]);
 
   const pedidosDe = (p: Produto, t: TamanhoGalpao): number => {
     const par = chavePar(p.nome, t);
@@ -137,13 +164,14 @@ export function FiltroGalpaoModal({ exclusoesIniciais, canal, onSalvando, onApli
   };
 
   const q = busca.trim().toLowerCase();
+  const passa = (p: Produto) => (!q || p.nome.toLowerCase().includes(q)) && (!tipo || tipoDoProduto(p.nome) === tipo);
   const emFalta = (p: Produto) => TAMANHOS_GALPAO.some((t) => marcados.has(chavePar(p.nome, t)));
   const linhas = todos
-    .filter((p) => (!q || p.nome.toLowerCase().includes(q)) && (!soFalta || emFalta(p)))
+    .filter((p) => passa(p) && (!soFalta || emFalta(p)))
     .sort((a, b) => Number(emFalta(b)) - Number(emFalta(a)) || a.nome.localeCompare(b.nome, "pt-BR"));
   const cards = todos
     .filter((p) => temTamanho(p, tam))
-    .filter((p) => (!q || p.nome.toLowerCase().includes(q)) && (!soFalta || marcados.has(chavePar(p.nome, tam))))
+    .filter((p) => passa(p) && (!soFalta || marcados.has(chavePar(p.nome, tam))))
     .sort(
       (a, b) =>
         Number(marcados.has(chavePar(b.nome, tam))) - Number(marcados.has(chavePar(a.nome, tam))) ||
@@ -153,6 +181,18 @@ export function FiltroGalpaoModal({ exclusoesIniciais, canal, onSalvando, onApli
   const plano = useMemo(() => planejarGalpao(termos, marcados, nomes), [termos, marcados, nomes]);
   const mudancas = plano.adicionar.length + plano.remover.length;
   const travados = pedidosTravados(termos);
+  // Prévia: como fica o "Pedidos travados" se aplicar o que está marcado agora.
+  const pedidosDoPar = (par: string, t: TamanhoGalpao) => {
+    const p = porChave.get(par.slice(0, par.lastIndexOf("|")));
+    return p ? pedidosDe(p, t) : 0;
+  };
+  const previstos = Math.max(
+    0,
+    travados -
+      plano.remover.reduce((a, t) => a + (t.pedidosPresos?.total ?? 0), 0) +
+      plano.adicionar.reduce((a, x) => a + pedidosDoPar(x.par, x.tamanho), 0),
+  );
+  const diff = previstos - travados;
   const desligada = lista?.ativa === false;
   const soLeitura = desligada || lista?.podeEditar === false;
 
@@ -188,6 +228,8 @@ export function FiltroGalpaoModal({ exclusoesIniciais, canal, onSalvando, onApli
   };
 
   const contaTam = (t: TamanhoGalpao) => todos.filter((p) => marcados.has(chavePar(p.nome, t))).length;
+  const travaTam = (t: TamanhoGalpao) =>
+    todos.reduce((a, p) => a + (marcados.has(chavePar(p.nome, t)) ? pedidosDe(p, t) : 0), 0);
 
   return (
     <div style={overlay} onClick={onClose}>
@@ -221,8 +263,14 @@ export function FiltroGalpaoModal({ exclusoesIniciais, canal, onSalvando, onApli
           </div>
           <div style={{ ...kpi, ...kpiTravado }}>
             <small style={{ ...kpiRot, color: "var(--danger-text)" }}>Pedidos travados</small>
-            <b style={{ ...kpiNum, color: "var(--danger-text)" }}>{fmt(travados)}</b>
-            <span style={kpiSub}>esperando peça em falta</span>
+            <b style={{ ...kpiNum, color: "var(--danger-text)" }} data-testid="kpi-travados">
+              {fmt(previstos)}
+            </b>
+            <span style={kpiSub}>
+              {diff === 0
+                ? "esperando peça em falta"
+                : `ao aplicar (${diff > 0 ? "+" : "−"}${fmt(Math.abs(diff))}) · hoje ${fmt(travados)}`}
+            </span>
           </div>
           <div style={kpi}>
             <small style={kpiRot}>Peças em falta</small>
@@ -242,9 +290,13 @@ export function FiltroGalpaoModal({ exclusoesIniciais, canal, onSalvando, onApli
           <div style={tamsRow}>
             {TAMANHOS_GALPAO.map((t) => {
               const n = contaTam(t);
+              const trava = travaTam(t);
               return (
                 <button key={t} style={{ ...tamBtn, ...(t === tam ? tamOn : null) }} onClick={() => setTam(t)}>
-                  {t}
+                  <span>{t}</span>
+                  <small style={{ fontSize: 11, fontWeight: 800, opacity: trava ? 1 : 0.55, color: trava && t !== tam ? "var(--danger-text)" : undefined }}>
+                    {trava ? `trava ${fmt(trava)} ped.` : "nada travado"}
+                  </small>
                   {n > 0 && <span style={tamBadge}>{n}</span>}
                 </button>
               );
@@ -264,6 +316,18 @@ export function FiltroGalpaoModal({ exclusoesIniciais, canal, onSalvando, onApli
             falta
           </label>
         </div>
+        {tipos.length > 1 && (
+          <div style={tiposRow}>
+            {[null, ...tipos.map(([t]) => t)].map((t) => {
+              const n = t === null ? todos.length : tipos.find(([x]) => x === t)?.[1] ?? 0;
+              return (
+                <button key={t ?? "*"} style={{ ...chip, ...(tipo === t ? chipOn : null) }} onClick={() => setTipo(t)}>
+                  {t ?? "Todos"} <span style={{ opacity: 0.6 }}>{n}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
         {tela === "faltou" && (
           <div style={dica}>
             Clique no tamanho que <b>não tem</b>: fica vermelho e, ao aplicar, os pedidos com ele saem da fila de todas
@@ -334,10 +398,11 @@ export function FiltroGalpaoModal({ exclusoesIniciais, canal, onSalvando, onApli
                       {!on && <div style={{ fontSize: 12, color: "var(--text-muted)" }}>{n} pedido{n === 1 ? "" : "s"} na fila</div>}
                       <button
                         disabled={soLeitura}
+                        title={on ? "A peça chegou: os pedidos voltam pra fila ao aplicar" : "Acabou essa peça: os pedidos com ela saem da fila ao aplicar"}
                         style={{ ...acaoCard, ...(on ? acaoVoltou : acaoFaltou) }}
                         onClick={() => alternar(p, tam)}
                       >
-                        {on ? "Voltou" : "Faltou"}
+                        {on ? "Chegou, voltar pra fila" : "Marcar em falta"}
                       </button>
                     </div>
                   );
@@ -399,9 +464,12 @@ const kpiNum: CSSProperties = { fontSize: 30, fontWeight: 900, lineHeight: 1.1 }
 const kpiSub: CSSProperties = { fontSize: 12, color: "var(--text-muted)" };
 const aviso: CSSProperties = { margin: "0 22px 10px", padding: "10px 14px", borderRadius: 10, backgroundColor: "var(--warning-bg)", border: "1px solid var(--warning-border)", color: "var(--warning-text)", fontSize: 13 };
 const tamsRow: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 10, padding: "0 22px 12px" };
-const tamBtn: CSSProperties = { position: "relative", height: 64, borderRadius: 14, border: "2px solid var(--border)", backgroundColor: "var(--bg-card)", fontSize: 24, fontWeight: 900, cursor: "pointer", color: "var(--text)" };
+const tamBtn: CSSProperties = { position: "relative", height: 64, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2, lineHeight: 1, borderRadius: 14, border: "2px solid var(--border)", backgroundColor: "var(--bg-card)", fontSize: 24, fontWeight: 900, cursor: "pointer", color: "var(--text)" };
 const tamOn: CSSProperties = { backgroundColor: "var(--text)", color: "var(--bg-card)", borderColor: "var(--text)" };
 const tamBadge: CSSProperties = { position: "absolute", top: -8, right: -8, minWidth: 24, height: 24, padding: "0 6px", borderRadius: 999, backgroundColor: "#dc2626", color: "#fff", fontSize: 12, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center" };
+const tiposRow: CSSProperties = { display: "flex", gap: 6, padding: "0 22px 8px", overflowX: "auto", flexShrink: 0 };
+const chip: CSSProperties = { flexShrink: 0, height: 30, padding: "0 12px", borderRadius: 999, border: "1px solid var(--border)", backgroundColor: "var(--bg-card)", fontSize: 13, fontWeight: 700, cursor: "pointer", color: "var(--text)", whiteSpace: "nowrap" };
+const chipOn: CSSProperties = { backgroundColor: "var(--text)", color: "var(--bg-card)", borderColor: "var(--text)" };
 const barra: CSSProperties = { display: "flex", alignItems: "center", gap: 14, padding: "0 22px 8px" };
 const buscaInput: CSSProperties = { flex: 1, height: 40, borderRadius: 10, border: "1px solid var(--border)", backgroundColor: "var(--bg-input)", padding: "0 12px", fontSize: 14, color: "var(--text)" };
 const dica: CSSProperties = { padding: "0 22px 8px", fontSize: 12, color: "var(--text-muted)" };
