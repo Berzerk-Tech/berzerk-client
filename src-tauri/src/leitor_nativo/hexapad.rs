@@ -13,8 +13,9 @@
 // identificam como Acura/HexaPad/ThingMagic) ou `nativo:hexapad:COM5` (porta
 // explícita; Linux: `nativo:hexapad:/dev/ttyACM0`).
 //
-// NÃO foi validado em bancada com a mesa real: os bytes vêm do código do
-// SparkFun e da Mercury API em C (`tm_protocolo.rs`), os tempos são chute.
+// Validado em bancada em 10/12/2026 (conectou e leu uma peça). Os bytes vêm do
+// código do SparkFun e da Mercury API em C (`tm_protocolo.rs`); os tempos
+// seguem sem ajuste fino e a pilha densa ainda não foi testada.
 //
 // Potência: padrão 15 dBm, que é também o TETO por enquanto (5 a 15 dBm). Acima
 // de 15 dBm a HexaPad precisa de alimentação extra (fonte externa); sem ela
@@ -33,10 +34,11 @@ const BAUD: u32 = 115_200;
 /// VID:PID da mesa Cykeo (USB HID/serial Gx): nunca é HexaPad.
 const VID_CYKEO: u16 = 0x03EB;
 const PID_CYKEO: u16 = 0x2421;
-/// VID:PID já confirmados de HexaPad, que qualificam a porta na auto-detecção.
-/// Preencher com o dado da bancada (Gerenciador de Dispositivos, ID de hardware
-/// `USB\VID_xxxx&PID_xxxx`).
-pub const VID_PID_CONHECIDOS: &[(u16, u16)] = &[];
+/// VID:PID de HexaPad que qualificam a porta na auto-detecção.
+/// 03EB:2000 veio da bancada (10/12/2026): `USB\VID_03EB&PID_2000&MI_00`,
+/// "USB Serial Device (COM6)". 03EB é Atmel e o PID pode coincidir com outro
+/// dispositivo CDC da Atmel; quem confirma é a sondagem por comando de versão.
+pub const VID_PID_CONHECIDOS: &[(u16, u16)] = &[(0x03EB, 0x2000)];
 /// Texto (sem diferenciar caixa) que a porta USB precisa ter no fabricante,
 /// produto ou serial pra ser candidata quando não há VID:PID conhecido.
 const PALAVRAS_DA_MESA: [&str; 3] = ["acura", "hexapad", "thingmagic"];
@@ -790,8 +792,13 @@ mod tests {
     }
 
     #[test]
-    fn vid_pid_conhecidos_comeca_vazio_ate_a_bancada() {
-        assert!(VID_PID_CONHECIDOS.is_empty());
+    fn vid_pid_da_bancada_e_candidato_sem_texto() {
+        assert!(VID_PID_CONHECIDOS.contains(&(0x03EB, 0x2000)));
+        assert!(eh_candidata(0x03EB, 0x2000, None, None, None));
+        assert!(eh_candidata(0x03EB, 0x2000, None, Some("USB Serial Device"), None));
+        // A Cykeo (mesmo VID) segue excluída, com ou sem texto.
+        assert!(!eh_candidata(0x03EB, 0x2421, None, None, None));
+        assert!(!VID_PID_CONHECIDOS.contains(&(0x03EB, 0x2421)));
     }
 
     #[test]
