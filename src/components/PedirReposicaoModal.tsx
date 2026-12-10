@@ -352,7 +352,7 @@ export function PedirReposicaoModal({ tamanhoFila, pedidosMesa, meus, onRecarreg
                     itens.map((i) => {
                       const qtd = carrinho[i.produtoId] ?? 0;
                       const max = maximoDoCard(i, pickingDisponivel);
-                      const noTeto = qtd + PACOTE_REPOSICAO > max;
+                      const noTeto = qtd >= max;
                       const naMesa = estaNaMesa(i, chavesMesa, tamanho ?? "");
                       const foto = miniatura(i.imagemUrl);
                       return (
@@ -360,7 +360,7 @@ export function PedirReposicaoModal({ tamanhoFila, pedidosMesa, meus, onRecarreg
                           <button
                             style={cardBtn}
                             onClick={() => setCarrinho((c) => somarPacote(c, i, pickingDisponivel))}
-                            disabled={travado || max < PACOTE_REPOSICAO}
+                            disabled={travado || max <= 0}
                             aria-label={`Adicionar ${PACOTE_REPOSICAO} peças de ${i.nomeCurto}`}
                           >
                             {foto ? <img src={foto} alt="" style={thumb} loading="lazy" /> : <div style={{ ...thumb, ...thumbVazia }} />}
@@ -374,7 +374,7 @@ export function PedirReposicaoModal({ tamanhoFila, pedidosMesa, meus, onRecarreg
                                 {i.pendenteQtd > 0 && <span style={tagPedido}> · já pedido {i.pendenteQtd} pç</span>}
                                 {i.faltaQtd > 0 && <span style={tagFalta}> · não tem</span>}
                               </span>
-                              {pickingDisponivel && max < PACOTE_REPOSICAO ? (
+                              {pickingDisponivel && max <= 0 ? (
                                 <span style={avisoMax}>Máximo pra este produto: 0 pç (já pedido {i.pendenteQtd})</span>
                               ) : (
                                 qtd > 0 &&

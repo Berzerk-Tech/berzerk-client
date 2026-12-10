@@ -7,6 +7,8 @@ import {
   pedidosTravados,
   planejarGalpao,
   podeFiltrarGalpao,
+  produtoDaTela,
+  tipoDoProduto,
 } from "../src/lib/filtroGalpao";
 
 const termo = (id: string, produto: string, tamanho: string | null, presos = 0): ExclusaoGlobal => ({
@@ -33,6 +35,35 @@ describe("filtro do galpão", () => {
     expect(s.size).toBe(7);
   });
 
+  it("termo antigo com o tamanho no nome ('Zeus - G' + G) vira o par do produto", () => {
+    const termos = [termo("1", "Oversized - Zeus - G", "G")];
+    const s = paresEmFalta(termos);
+    expect([...s]).toEqual([chavePar("Oversized - Zeus", "G")]);
+    expect(planejarGalpao(termos, s, nomes)).toEqual({ remover: [], adicionar: [] });
+  });
+
+  it("cor depois do tamanho ('Shura - GG - Branca') agrupa na tela, mas manda pro Nexus o nome dele", () => {
+    expect(produtoDaTela("Oversized - Shura - GG - Branca", "GG")).toBe("Oversized - Shura - Branca");
+    expect(produtoDaTela("Oversized - Carboctopus - GG", "GG")).toBe("Oversized - Carboctopus");
+    // "G" não come o "GG" nem um pedaço do nome
+    expect(produtoDaTela("Oversized - Shura - GG - Branca", "G")).toBe("Oversized - Shura - GG - Branca");
+    expect(produtoDaTela("Regata - Gym", "M")).toBe("Regata - Gym");
+    const termos = [termo("1", "Oversized - Shura - GG - Branca", "GG", 176)];
+    const s = paresEmFalta(termos);
+    expect([...s]).toEqual([chavePar("Oversized - Shura - Branca", "GG")]);
+    s.add(chavePar("Oversized - Shura - Branca", "M"));
+    const n = new Map([[chavePar("Oversized - Shura - Branca", "M"), "Oversized - Shura - M - Branca"]]);
+    expect(planejarGalpao(termos, s, n).adicionar).toEqual([
+      { produto: "Oversized - Shura - M - Branca", tamanho: "M", par: chavePar("Oversized - Shura - Branca", "M") },
+    ]);
+  });
+
+  it("tipo do produto = primeira palavra", () => {
+    expect(tipoDoProduto("Oversized - Byakko")).toBe("Oversized");
+    expect(tipoDoProduto("Oversized Freaky Season - ETERNAL")).toBe("Oversized");
+    expect(tipoDoProduto("REGATA - Lettering")).toBe("Regata");
+  });
+
   it("nada mudou = plano vazio", () => {
     const termos = [termo("1", "Oversized - Zeus", "G")];
     expect(planejarGalpao(termos, paresEmFalta(termos), nomes)).toEqual({ remover: [], adicionar: [] });
@@ -42,7 +73,7 @@ describe("filtro do galpão", () => {
     const marcados = new Set([chavePar("Oversized - Zeus", "M")]);
     expect(planejarGalpao([], marcados, nomes)).toEqual({
       remover: [],
-      adicionar: [{ produto: "Oversized - Zeus", tamanho: "M" }],
+      adicionar: [{ produto: "Oversized - Zeus", tamanho: "M", par: chavePar("Oversized - Zeus", "M") }],
     });
   });
 

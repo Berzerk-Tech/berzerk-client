@@ -40,7 +40,7 @@ function item(o: Partial<ItemCatalogoReposicao> & { produtoId: string }): ItemCa
 }
 
 describe("limite do card", () => {
-  it("limite − pendente, em múltiplos de 10", () => {
+  it("o que falta do picking (picking 30, limite 30)", () => {
     expect(maximoDoCard(item({ produtoId: "a", limite: 30, pendenteQtd: 10 }), true)).toBe(20);
     expect(maximoDoCard(item({ produtoId: "a", limite: 30, pendenteQtd: 30 }), true)).toBe(0);
     expect(maximoDoCard(item({ produtoId: "a", limite: 0 }), true)).toBe(0);
@@ -56,6 +56,27 @@ describe("limite do card", () => {
     expect(c).toEqual({ a: 20 });
     expect(tirarPacote(c, "a")).toEqual({ a: 10 });
     expect(tirarPacote({ a: 10 }, "a")).toEqual({});
+  });
+  it("picking pequeno: pede só o que falta (precisa 3 → 3, não 10)", () => {
+    const i = item({ produtoId: "a", picking: 3, limite: 10 });
+    expect(maximoDoCard(i, true)).toBe(3);
+    expect(somarPacote({}, i, true)).toEqual({ a: 3 });
+    expect(somarPacote({ a: 3 }, i, true)).toEqual({ a: 3 });
+    expect(tirarPacote({ a: 3 }, "a")).toEqual({});
+  });
+  it("precisa 23: 10, 20, 23; e o − volta pro 20", () => {
+    const i = item({ produtoId: "a", picking: 23, limite: 30 });
+    let c = somarPacote({}, i, true);
+    c = somarPacote(c, i, true);
+    c = somarPacote(c, i, true);
+    expect(c).toEqual({ a: 23 });
+    expect(tirarPacote(c, "a")).toEqual({ a: 20 });
+    // já pedido 20 → falta 3
+    expect(maximoDoCard(item({ produtoId: "a", picking: 23, limite: 30, pendenteQtd: 20 }), true)).toBe(3);
+  });
+  it("quebrado e o que falta cresceu: sobe pro pacote cheio (o Nexus só aceita quebrado fechando o picking)", () => {
+    const novo = ajustarCarrinho({ a: 3 }, { pickingDisponivel: true, itens: [item({ produtoId: "a", picking: 13, limite: 20 })] });
+    expect(novo).toEqual({ a: 10 });
   });
   it("ajustarCarrinho encosta no novo máximo sem perder o resto", () => {
     const antes = { a: 30, b: 10, c: 10 };
