@@ -681,6 +681,28 @@ export function SeparacaoRunner({
    */
   const [busca, setBuscaState] = useState("");
   const buscaRef = useRef("");
+  /** Chip de lista da sidebar (estado aqui pro próximo pela busca ficar dentro da lista). */
+  const [listaSel, setListaSelState] = useState<string | null>(null);
+  const listaSelRef = useRef<string | null>(null);
+  const setListaSel = useCallback((v: string | null) => {
+    listaSelRef.current = v;
+    setListaSelState(v);
+  }, []);
+  /**
+   * Candidatos do próximo PELA BUSCA: na ordem da mesa, só o que passa nos filtros efetivos
+   * e, com chip de lista ativo, só daquela lista. (O clique manual num card segue livre.)
+   */
+  const candidatosDaBusca = useCallback(
+    (pedidos: Order[], pulados: Set<string>, filtros: QueueFilters): Order[] => {
+      const porProduto = !!filtros.mistosProdutos?.length && pedidos.some((o) => o.separationMode === "total");
+      const chip = listaSelRef.current;
+      const chipValido = chip !== null && pedidos.some((o) => chaveDaLista(o) === chip);
+      return ordenarLote(pedidos, pulados, queue.size, porProduto).filter(
+        (o) => passaNosFiltros(o, filtros, queue.size) && (!chipValido || chaveDaLista(o) === chip),
+      );
+    },
+    [queue.size],
+  );
   const setBusca = useCallback((v: string) => {
     buscaRef.current = v;
     setBuscaState(v);
@@ -911,9 +933,8 @@ export function SeparacaoRunner({
         const daBusca = opts?.depoisDe
           ? proximoPelaBusca({
               termo: normalizarTermo(buscaRef.current),
-              lote: orders,
+              lote: candidatosDaBusca(orders, puladosRef.current, filtrosAgora),
               saiu: opts.depoisDe,
-              pulados: puladosRef.current,
               deixados: deixadosRef.current,
             })
           : null;
@@ -969,7 +990,7 @@ export function SeparacaoRunner({
         }
       }
     },
-    [queue.mode, queue.sizes, resetLeitura, showNotice, setPedidoSaiu, setBusca],
+    [queue.mode, queue.sizes, resetLeitura, showNotice, setPedidoSaiu, setBusca, candidatosDaBusca],
   );
 
 
@@ -1352,16 +1373,12 @@ export function SeparacaoRunner({
     const puladosNovos = new Set(puladosRef.current).add(ord.id);
     const visiveisAgora = ordemDaMesa(loteRef.current, puladosNovos, efetivosRef.current);
     // Busca ativa: o próximo é o que casa (ordem da lista; este vai pro fim). Nada casa mais = limpa e segue normal.
+    const termoBusca = normalizarTermo(buscaRef.current);
     const daBusca = proximoPelaBusca({
-      termo: normalizarTermo(buscaRef.current),
-      lote: loteRef.current,
+      termo: termoBusca,
+      lote: candidatosDaBusca(loteRef.current, puladosNovos, efetivosRef.current),
       saiu: ord.id,
-      pulados: puladosNovos,
     });
-    if (daBusca.esgotou) {
-      showNotice(avisoBuscaEsgotada(buscaRef.current));
-      setBusca("");
-    }
     const proximo =
       daBusca.pedido ??
       candidatos.map((id) => visiveisAgora.find((o) => o.id === id)).find(Boolean) ??
@@ -1372,12 +1389,17 @@ export function SeparacaoRunner({
       showNotice("Este é o único pedido do seu lote agora — não há pra onde pular.");
       return;
     }
+    // Só limpa a busca com pulo confirmado, e não quando o único que casa é o próprio pedido da mesa.
+    if (daBusca.esgotou && !casaBusca(ord, termoBusca)) {
+      showNotice(avisoBuscaEsgotada(buscaRef.current));
+      setBusca("");
+    }
     puladosRef.current = puladosNovos;
     setPulados(puladosNovos);
     resetLeitura();
     setOrder(proximo);
     setPhase("separating");
-  }, [completing, candidatosDepoisDe, resetLeitura, showNotice, setBusca]);
+  }, [completing, candidatosDepoisDe, resetLeitura, showNotice, setBusca, candidatosDaBusca]);
 
   /**
    * Sair da fila devolve o LOTE INTEIRO. Sem isto os pedidos reservados
@@ -2556,6 +2578,8 @@ export function SeparacaoRunner({
           todos={lote}
           busca={busca}
           onBusca={setBusca}
+          listaSel={listaSel}
+          onListaSel={setListaSel}
           resumoListas={resumoListas}
           limiteListas={limiteListas}
           pulados={pulados}
@@ -3165,6 +3189,8 @@ function LoteSidebar({
   carregando,
   busca,
   onBusca: setBusca,
+  listaSel,
+  onListaSel: setListaSel,
 }: {
   /** Lote ainda vindo do servidor: a lista vazia diz "carregando", não "lote vazio". */
   carregando?: boolean;
@@ -3211,6 +3237,8 @@ function LoteSidebar({
   /** Termo da busca (estado do runner: o "próximo" depois de concluir/pular o respeita). */
   busca: string;
   onBusca: (v: string) => void;
+  listaSel: string | null;
+  onListaSel: (v: string | null) => void;
 }) {
   const [mistosAberto, setMistosAberto] = useState<boolean>(lerMistosPainelAberto);
   const alternarMistos = () => {
@@ -3225,7 +3253,6 @@ function LoteSidebar({
   // Com termo, busca no lote INTEIRO (ignora data/produto do filtro): a
   // operadora que recuperou a lista impressa e não achava o pedido estava
   // com um recorte antigo escondendo (04/09).
-  const [listaSel, setListaSel] = useState<string | null>(null);
   const presaEmListas = resumoListas.length > 0;
   // Chip de lista (só exibição): some se a lista acabou.
   const listaAtiva = presaEmListas && resumoListas.some((r) => r.chave === listaSel) ? listaSel : null;

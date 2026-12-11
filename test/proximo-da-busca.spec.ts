@@ -27,19 +27,24 @@ describe("proximoPelaBusca", () => {
     expect(r).toEqual({ ativa: true, pedido: null, esgotou: true });
   });
 
-  test("pedido pulado que casa vai pro fim dos que casam", () => {
-    const l = [ped("a", "Mojo"), ped("b", "Mojo"), ped("c", "Mojo")];
-    const r = proximoPelaBusca({ termo: "mojo", lote: l, saiu: "x", pulados: new Set(["a"]) });
-    expect(r.pedido?.id).toBe("b");
-    const so = proximoPelaBusca({ termo: "mojo", lote: [ped("a", "Mojo")], saiu: "x", pulados: new Set(["a"]) });
-    expect(so.pedido?.id).toBe("a");
+  test("segue a ordem recebida: duas listas impressas casando na busca, termina a Lista 1 antes", () => {
+    // quem chama passa o lote JÁ na ordem da mesa (lista mais antiga primeiro, pulados no fim)
+    const ordenado = [ped("l1a", "Mojo"), ped("l1b", "Mojo"), ped("l2a", "Mojo"), ped("l2b", "Mojo")];
+    expect(proximoPelaBusca({ termo: "mojo", lote: ordenado, saiu: "l1a" }).pedido?.id).toBe("l1b");
+    expect(proximoPelaBusca({ termo: "mojo", lote: ordenado.slice(1), saiu: "l1b" }).pedido?.id).toBe("l2a");
   });
 
-  test("pular: o pedido que saiu nunca volta, mesmo casando", () => {
-    const r = proximoPelaBusca({ termo: "mojo", lote, saiu: "2", pulados: new Set(["2"]) });
-    expect(r.pedido?.id).toBe("4");
-    const unico = proximoPelaBusca({ termo: "mojo", lote: [ped("2", "Mojo")], saiu: "2", pulados: new Set(["2"]) });
-    expect(unico.esgotou).toBe(true);
+  test("pedido que casa mas não é elegível (em falta/filtro) fora da lista de candidatos não é escolhido", () => {
+    const emFalta = new Set(["m2"]);
+    const candidatos = [ped("m1", "Mojo"), ped("m2", "Mojo"), ped("g", "Bubbles")].filter((o) => !emFalta.has(o.id));
+    expect(proximoPelaBusca({ termo: "mojo", lote: candidatos, saiu: "m1" }).esgotou).toBe(true);
+  });
+
+  test("pular com só o próprio pedido casando: esgotou aqui, e quem chama NÃO limpa porque o pedido da mesa ainda casa", () => {
+    const mesa = ped("2", "Mojo");
+    const r = proximoPelaBusca({ termo: "mojo", lote: [mesa, ped("3", "Bubbles")], saiu: "2" });
+    expect(r.esgotou).toBe(true);
+    expect(casaBusca(mesa, "mojo")).toBe(true);
   });
 
   test("respeita o que ela deixou pra trás ao clicar", () => {
