@@ -37,9 +37,9 @@ export function casaBusca(o: PedidoBuscavel, termo: string): boolean {
 
 /**
  * @param termo termo já normalizado (vazio = sem busca)
- * @param lote lote INTEIRO, na ordem que a lista filtrada mostra (a busca ignora data/produto)
+ * @param lote candidatos JÁ na ordem da mesa (`ordenarLote`: lista mais antiga, folha, entrega em
+ *   mãos na frente, pulados no fim) e já elegíveis (filtros efetivos, chip de lista): quem chama monta
  * @param saiu id do pedido que acabou de sair da mesa (nunca é devolvido)
- * @param pulados ids pulados: os que casam vão pro fim dos que casam
  * @param deixados ids que ela pulou ao clicar (ver `deixadosAoClicar`)
  * @returns `ativa` = há termo; `pedido` = próximo que casa; `esgotou` = há termo e nada casa mais
  */
@@ -47,16 +47,13 @@ export function proximoPelaBusca<T extends PedidoBuscavel>(args: {
   termo: string;
   lote: readonly T[];
   saiu: string;
-  pulados?: ReadonlySet<string>;
   deixados?: ReadonlySet<string>;
 }): { ativa: boolean; pedido: T | null; esgotou: boolean } {
   const { termo, lote, saiu } = args;
   if (termo.length === 0) return { ativa: false, pedido: null, esgotou: false };
-  const pulados = args.pulados ?? new Set<string>();
   const casam = lote.filter((o) => o.id !== saiu && casaBusca(o, termo));
   if (casam.length === 0) return { ativa: true, pedido: null, esgotou: true };
-  const ordenados = [...casam.filter((o) => !pulados.has(o.id)), ...casam.filter((o) => pulados.has(o.id))];
-  const { pedido } = proximoDepoisDe(args.deixados ?? new Set<string>(), saiu, ordenados);
+  const { pedido } = proximoDepoisDe(args.deixados ?? new Set<string>(), saiu, casam);
   return { ativa: true, pedido, esgotou: false };
 }
 
