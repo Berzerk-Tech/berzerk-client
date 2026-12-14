@@ -15,31 +15,23 @@ import {
 } from "../services/exclusoesGlobais";
 import { getQueueCounts, getQueueProducts, type CanalSeparacao } from "../services/orders";
 import { queueFor } from "../lib/filas";
-import { chaveMisto, produtoDe } from "../lib/mistos";
+import { nivelParaEnvio } from "../lib/exclusaoGlobalTamanho";
+import { chaveMisto } from "../lib/mistos";
 import {
   TAMANHOS_GALPAO,
+  agruparProdutosDoGalpao,
+  type Produto,
   chavePar,
   paresEmFalta,
   pedidosTravados,
   planejarGalpao,
   presosPorPar,
-  produtoDaTela,
   produtoDoTermo,
   tipoDoProduto,
   type TamanhoGalpao,
 } from "../lib/filtroGalpao";
 
 type Tela = "faltou" | "tamanho";
-
-type Produto = {
-  chave: string;
-  nome: string;
-  imagem: string | null;
-  /** Pedidos LIVRES na fila por tamanho (os presos vêm da lista do galpão). */
-  pedidos: Partial<Record<TamanhoGalpao, number>>;
-  /** Nome que o Nexus usa pra esse tamanho, quando difere do `nome` (cor depois do tamanho). */
-  nexus: Partial<Record<TamanhoGalpao, string>>;
-};
 
 type Props = {
   exclusoesIniciais: ExclusoesGlobais | null;
@@ -90,23 +82,17 @@ export function FiltroGalpaoModal({ exclusoesIniciais, canal, onSalvando, onApli
           Object.values(counts.sizes).reduce((a, n) => a + n, 0) + (counts.mixed ?? 0),
         );
         const chaves = Object.keys(counts.sizes).map((k) => k.trim().toUpperCase());
-        const porChave = new Map<string, Produto>();
-        for (const q of TAMANHOS_GALPAO) {
-          const sizes = Array.from(new Set([q, ...chaves.filter((k) => queueFor(k) === q)]));
-          const r = await getQueueProducts({ mode: "normal", size: q, sizes, canal });
-          if (!vivo) return;
-          for (const p of r.products) {
-            const doNexus = p.produto?.trim() || produtoDe(p.nome, p.tamanho);
-            const nome = produtoDaTela(doNexus, p.tamanho, q);
-            const chave = chaveMisto(nome);
-            const atual = porChave.get(chave) ?? { chave, nome, imagem: null, pedidos: {}, nexus: {} };
-            if (doNexus !== nome) atual.nexus[q] = atual.nexus[q] ?? doNexus;
-            atual.imagem = atual.imagem ?? p.imagemUrl;
-            atual.pedidos[q] = (atual.pedidos[q] ?? 0) + p.pedidos;
-            porChave.set(chave, atual);
-          }
-        }
-        setProdutos([...porChave.values()]);
+        const respostas = await Promise.all(
+          TAMANHOS_GALPAO.flatMap((q) => {
+            const sizes = Array.from(new Set([q, ...chaves.filter((k) => queueFor(k) === q)]));
+            return (["normal", "total"] as const).map(async (modo) => {
+              const r = await getQueueProducts({ mode: modo, size: q, sizes, canal, semExclusaoGlobal: true });
+              return { modo, fila: q, products: r.products };
+            });
+          }),
+        );
+        if (!vivo) return;
+        setProdutos(agruparProdutosDoGalpao(respostas));
       } catch (e) {
         if (vivo) setErro(e instanceof Error ? e.message : "Não deu pra carregar a fila.");
       }
@@ -148,7 +134,8 @@ export function FiltroGalpaoModal({ exclusoesIniciais, canal, onSalvando, onApli
 
   const pedidosDe = (p: Produto, t: TamanhoGalpao): number => {
     const par = chavePar(p.nome, t);
-    return salvos.has(par) ? presos.get(par) ?? 0 : p.pedidos[t] ?? 0;
+    const preso = salvos.has(par) ? presos.get(par) ?? 0 : 0;
+    return preso > 0 ? preso : p.pedidos[t] ?? 0;
   };
   const temTamanho = (p: Produto, t: TamanhoGalpao) =>
     (p.pedidos[t] ?? 0) > 0 || salvos.has(chavePar(p.nome, t)) || marcados.has(chavePar(p.nome, t));
@@ -212,7 +199,9 @@ export function FiltroGalpaoModal({ exclusoesIniciais, canal, onSalvando, onApli
       }
       for (const a of plano.adicionar) {
         try {
-          ultima = (await adicionarExclusaoGlobal(a.produto, a.tamanho)) ?? ultima;
+          // Marcação da supervisão = "acabou na fábrica": termo `bancada` cai sozinho quando a reposição
+          // clica "Reposto" (14/12: o filtro "saía sozinho" em minutos). Nexus sem níveis: corpo de sempre.
+          ultima = (await adicionarExclusaoGlobal(a.produto, a.tamanho, nivelParaEnvio(lista, "fabrica"))) ?? ultima;
         } catch {
           falhas++;
         }

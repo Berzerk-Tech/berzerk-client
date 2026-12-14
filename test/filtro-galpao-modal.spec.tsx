@@ -3,16 +3,28 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const adicionar = vi.fn();
+const chamadas: { size?: string; mode?: string; semExclusaoGlobal?: boolean }[] = [];
 const remover = vi.fn();
 let termos: Record<string, unknown>[] = [];
-const lista = () => ({ termos: [...termos], atualizadoEm: null, podeEditar: true, aceitaTamanho: true });
+let niveis: Record<string, unknown> = {};
+const lista = () => ({ termos: [...termos], atualizadoEm: null, podeEditar: true, aceitaTamanho: true, ...niveis });
 
 vi.mock("../src/services/orders", async () => {
   const real = await vi.importActual<typeof import("../src/services/orders")>("../src/services/orders");
   return {
     ...real,
     getQueueCounts: async () => ({ sizes: { M: 30, G: 20 }, mixed: 4, mixedBySize: {} }),
-    getQueueProducts: async (p: { size?: string }) => ({
+    getQueueProducts: async (p: { size?: string; mode?: string; semExclusaoGlobal?: boolean }) => {
+      chamadas.push(p);
+      if (p.mode === "total") {
+        // Peça que só existe em pedido misto (tamanho da própria linha, vem em qualquer bucket).
+        return {
+          products: [
+            { nome: "Oversized - Hera - P", produto: "Oversized - Hera", tamanho: "P", ean: null, imagemUrl: null, quantidade: 2, pedidos: 2, orderIds: ["m1", "m2"] },
+          ],
+        };
+      }
+      return {
       products:
         p.size === "M"
           ? [
@@ -25,7 +37,8 @@ vi.mock("../src/services/orders", async () => {
                 { nome: "Oversized - Shura - G - Branca", produto: "Oversized - Shura - G - Branca", tamanho: "G", ean: null, imagemUrl: null, quantidade: 2, pedidos: 2, orderIds: [] },
               ]
             : [],
-    }),
+      };
+    },
   };
 });
 vi.mock("../src/services/exclusoesGlobais", async () => {
@@ -56,7 +69,9 @@ describe("FiltroGalpaoModal", () => {
       { id: "t1", termo: "Leg Day - G", produto: "Leg Day", tamanho: "G", criadoPor: null, criadoEm: null, pedidosPresos: { total: 7, puros: 7, mistos: 0 } },
     ];
     adicionar.mockReset();
+    niveis = {};
     remover.mockReset();
+    chamadas.length = 0;
   });
   afterEach(() => cleanup());
 
@@ -72,6 +87,17 @@ describe("FiltroGalpaoModal", () => {
     expect(screen.queryByRole("button", { name: "Oversized - Zeus P" })).toBeNull();
   });
 
+  it("consulta puros e mistos de cada tamanho com semExclusaoGlobal e mostra peça só de misto", async () => {
+    render(<FiltroGalpaoModal exclusoesIniciais={lista()} onAplicado={() => {}} onClose={() => {}} />);
+    await drenar();
+    expect(chamadas.length).toBe(10);
+    expect(chamadas.every((c) => c.semExclusaoGlobal === true)).toBe(true);
+    expect(chamadas.filter((c) => c.mode === "normal").length).toBe(5);
+    expect(chamadas.filter((c) => c.mode === "total").length).toBe(5);
+    // Hera só existe em misto, e a mesma linha vinda de 5 buckets conta 2 pedidos (não 10).
+    expect(screen.getByRole("button", { name: "Oversized - Hera P" })).toBeTruthy();
+  });
+
   it("marcar Zeus M e desmarcar Leg Day G: aplica 1 adição e 1 remoção", async () => {
     const onAplicado = vi.fn();
     const onClose = vi.fn();
@@ -85,9 +111,22 @@ describe("FiltroGalpaoModal", () => {
     });
     await drenar();
     expect(remover).toHaveBeenCalledWith("t1");
-    expect(adicionar).toHaveBeenCalledWith("Oversized - Zeus", "M");
+    // Nexus sem níveis: corpo de sempre (sem `nivel`).
+    expect(adicionar).toHaveBeenCalledWith("Oversized - Zeus", "M", undefined);
     expect(onAplicado).toHaveBeenCalled();
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("supervisão marca como FÁBRICA: termo bancada cairia sozinho quando a reposição atende", async () => {
+    niveis = { aceitaNivel: true, podeMarcarFabrica: true };
+    render(<FiltroGalpaoModal exclusoesIniciais={lista()} onAplicado={vi.fn()} onClose={vi.fn()} />);
+    await drenar();
+    fireEvent.click(screen.getByRole("button", { name: "Oversized - Zeus M" }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Aplicar no galpão" }));
+    });
+    await drenar();
+    expect(adicionar).toHaveBeenCalledWith("Oversized - Zeus", "M", "fabrica");
   });
 
   it("marcar em falta já mostra quanto vai travar no topo (antes de aplicar)", async () => {
@@ -123,13 +162,13 @@ describe("FiltroGalpaoModal", () => {
       fireEvent.click(screen.getByRole("button", { name: "Aplicar no galpão" }));
     });
     await drenar();
-    expect(adicionar).toHaveBeenCalledWith("Oversized - Shura - M - Branca", "M");
+    expect(adicionar).toHaveBeenCalledWith("Oversized - Shura - M - Branca", "M", undefined);
   });
 
   it("filtro por tipo de produto", async () => {
     render(<FiltroGalpaoModal exclusoesIniciais={lista()} onAplicado={() => {}} onClose={() => {}} />);
     await drenar();
-    fireEvent.click(screen.getByRole("button", { name: /^Oversized\s*2$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Oversized\s*3$/ }));
     expect(screen.queryByText("Leg Day")).toBeNull();
     expect(screen.getByText("Oversized - Zeus")).toBeTruthy();
   });
