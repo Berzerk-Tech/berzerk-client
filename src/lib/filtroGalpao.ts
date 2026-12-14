@@ -4,7 +4,8 @@
 // o que tirar no Nexus". A tela é `FiltroGalpaoModal.tsx`.
 import type { ExclusaoGlobal } from "../services/exclusoesGlobais";
 import { QUEUES, queueFor } from "./filas";
-import { chaveMisto, produtoDe } from "./mistos";
+import { chaveMisto, produtoDe, tamanhoDaLinha } from "./mistos";
+import type { QueueProduct } from "../services/orders";
 
 export type TamanhoGalpao = (typeof QUEUES)[number];
 export const TAMANHOS_GALPAO: readonly TamanhoGalpao[] = QUEUES;
@@ -131,4 +132,70 @@ export function tipoDoProduto(nome: string): string {
 /** Usuário que pode abrir o filtro: curadoria da separação ou admin. Mesma regra do Nexus (trava "só a supervisão"). */
 export function podeFiltrarGalpao(permissions: readonly string[] | null | undefined): boolean {
   return !!permissions?.some((p) => p === "separacao:manage" || p === "*");
+}
+
+/** Produto da tela do filtro do galpão, com os pedidos por tamanho. */
+export type Produto = {
+  chave: string;
+  nome: string;
+  imagem: string | null;
+  /** Pedidos prontos que contêm a peça por tamanho (livres + presos pela lista do galpão), sem repetir pedido. */
+  pedidos: Partial<Record<TamanhoGalpao, number>>;
+  /** Nome que o Nexus usa pra esse tamanho, quando difere do `nome` (cor depois do tamanho). */
+  nexus: Partial<Record<TamanhoGalpao, string>>;
+};
+
+export type RespostaGalpao = {
+  modo: "normal" | "total";
+  /** Bucket da consulta (puro: é o tamanho da linha; misto: tamanho predominante do pedido). */
+  fila: TamanhoGalpao;
+  products: QueueProduct[];
+};
+
+/**
+ * Junta as respostas do `queue-products` (puros e mistos, uma por bucket) em
+ * produto × tamanho. No misto o tamanho é o da PRÓPRIA linha; a mesma linha vem
+ * em várias consultas e um produto pode ter várias linhas (EANs), então os
+ * pedidos são contados por id (Set), não somados.
+ */
+export function agruparProdutosDoGalpao(respostas: readonly RespostaGalpao[]): Produto[] {
+  const porChave = new Map<string, Produto>();
+  const ids = new Map<string, Set<string>>();
+  const semId = new Map<string, number>();
+  for (const r of respostas) {
+    for (const p of r.products) {
+      let t: TamanhoGalpao;
+      if (r.modo === "normal") t = r.fila;
+      else {
+        const tam = tamanhoDaLinha(p);
+        if (!tam) continue;
+        const b = queueFor(tam);
+        if (!(TAMANHOS_GALPAO as readonly string[]).includes(b)) continue;
+        t = b as TamanhoGalpao;
+      }
+      const doNexus = p.produto?.trim() || produtoDe(p.nome, p.tamanho);
+      const nome = produtoDaTela(doNexus, p.tamanho, t);
+      const chave = chaveMisto(nome);
+      const atual = porChave.get(chave) ?? { chave, nome, imagem: null, pedidos: {}, nexus: {} };
+      if (doNexus !== nome) atual.nexus[t] = atual.nexus[t] ?? doNexus;
+      atual.imagem = atual.imagem ?? p.imagemUrl;
+      porChave.set(chave, atual);
+      const k = `${chave}|${t}`;
+      if (p.orderIds?.length) {
+        const set = ids.get(k) ?? new Set<string>();
+        for (const id of p.orderIds) set.add(id);
+        ids.set(k, set);
+      } else {
+        semId.set(k, (semId.get(k) ?? 0) + (p.pedidos ?? 0));
+      }
+    }
+  }
+  for (const [chave, prod] of porChave) {
+    for (const t of TAMANHOS_GALPAO) {
+      const k = `${chave}|${t}`;
+      const n = (ids.get(k)?.size ?? 0) + (semId.get(k) ?? 0);
+      if (n > 0) prod.pedidos[t] = n;
+    }
+  }
+  return [...porChave.values()];
 }

@@ -398,6 +398,8 @@ export function getQueueProducts(params: {
   dateTo?: string;
   filters?: QueueFilters;
   canal?: CanalSeparacao;
+  /** Inclui os pedidos presos pela lista do galpão e ignora reservas de outras operadoras (Filtro do galpão). */
+  semExclusaoGlobal?: boolean;
 }): Promise<QueueProductsResponse> {
   const f = params.filters;
   return comModo(params.mode, (mode) =>
@@ -414,6 +416,7 @@ export function getQueueProducts(params: {
         includeProducts: f?.includeProducts?.length ? f.includeProducts.join(",") : undefined,
         excludeProducts: f?.excludeProducts?.length ? f.excludeProducts.join(",") : undefined,
         soUnicos: f?.soUnicos ? "true" : undefined,
+        semExclusaoGlobal: params.semExclusaoGlobal ? "true" : undefined,
       },
     }),
   );
