@@ -345,6 +345,27 @@ describe("SeparacaoRunner — Filtro Mistos: fallback de tamanho e corpo do clai
     expect(claimLote.mock.calls[0][0].quantidade).toBe(100);
   });
 
+  it("separadora (só separacao:operate) sem filtro salvo abre o Filtro Mistos pela barra lateral, sem Exclusão/Adição", async () => {
+    const o = pedido(1);
+    o.separationMode = "total";
+    o.items = [
+      { ...o.items[0], nome: "Leg Day - M", produto: "Leg Day", tamanho: "M" },
+      { ...o.items[1], nome: "Myth - G", produto: "Myth", tamanho: "G" },
+    ];
+    claimLote.mockReset().mockResolvedValue({ orders: [o], fila: { restantes: 0 } });
+    await montarRunner({ mode: "total", size: "M", sizes: ["M"] });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Filtro Mistos" })); });
+    expect(screen.getByText("Filtro Inteligente")).toBeTruthy();
+    expect(screen.getByTestId("quadro-mistos")).toBeTruthy();
+    expect(screen.queryByText(/Filtro Exclusão|Filtro Adição/)).toBeNull();
+  });
+
+  it("fila de puros não mostra o botão do Filtro Mistos", async () => {
+    claimLote.mockReset().mockResolvedValue({ orders: [pedido(1)], fila: { restantes: 0 } });
+    await montarRunner(QUEUE);
+    expect(screen.queryByRole("button", { name: "Filtro Mistos" })).toBeNull();
+  });
+
   it("nexus antigo (itens sem `produto`): filtro mistos salvo NÃO esconde nada nem liga o indicador", async () => {
     const o = pedido(1);
     o.separationMode = "total";

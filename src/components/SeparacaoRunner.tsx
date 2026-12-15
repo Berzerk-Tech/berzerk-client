@@ -2597,6 +2597,7 @@ export function SeparacaoRunner({
           onEscolherData={escolherData}
           onAlternarSoUnicos={() => aplicarFiltros({ ...filters, soUnicos: filters.soUnicos ? undefined : true })}
           onPickingGeral={() => setPickingOpen(true)}
+          podeFiltrarMistos={queue.mode === "total" && !pedidoInicial}
           mistosProdutos={mistosAtivos}
           mistosImagens={imagensMistos}
           onAbrirFiltroMistos={() => {
@@ -3182,6 +3183,7 @@ function LoteSidebar({
   mistosProdutos,
   mistosImagens,
   onAbrirFiltroMistos,
+  podeFiltrarMistos,
   faltaIds,
   nEmFalta,
   onDevolverEmFalta,
@@ -3223,7 +3225,9 @@ function LoteSidebar({
   onEscolherData: (r: RecorteData) => void;
   onAlternarSoUnicos: () => void;
   onPickingGeral: () => void;
-  /** Produtos do Filtro Mistos ativo (vazio = indicador escondido). */
+  /** Fila de mistos: o botão do Filtro Mistos aparece pra toda separadora, mesmo sem nada marcado (é a única entrada do modal). */
+  podeFiltrarMistos: boolean;
+  /** Produtos do Filtro Mistos ativo (vazio = botão desligado). */
   mistosProdutos: string[];
   mistosImagens: Record<string, string | null>;
   onAbrirFiltroMistos: () => void;
@@ -3338,6 +3342,16 @@ function LoteSidebar({
         >
           {filters.soUnicos ? "✓ Só únicos (1 peça + bump): ligado" : "Só únicos (1 peça + bump)"}
         </button>
+        {podeFiltrarMistos && mistosProdutos.length === 0 && (
+          <div style={mistosWrap}>
+            <button type="button" style={mistosDeslig} onClick={onAbrirFiltroMistos} title="Abrir o Filtro Mistos">
+              <span style={mistosSwOff} aria-hidden="true">
+                <span style={mistosSwKnobOff} />
+              </span>
+              Filtro Mistos
+            </button>
+          </div>
+        )}
         {mistosProdutos.length > 0 && (
           <div style={mistosWrap}>
             <button
@@ -5215,6 +5229,16 @@ const mistosSwKnob: CSSProperties = {
   borderRadius: "50%",
   background: "#1a1405",
 };
+
+/** Filtro Mistos sem nada marcado: mesmo botão, apagado. */
+const mistosDeslig: CSSProperties = {
+  ...mistosLig,
+  background: "var(--bg-card)",
+  border: "1px solid var(--border-strong)",
+  color: "var(--text)",
+};
+const mistosSwOff: CSSProperties = { ...mistosSw, background: "var(--border-strong)" };
+const mistosSwKnobOff: CSSProperties = { ...mistosSwKnob, right: "auto", left: 2, background: "var(--bg-card)" };
 
 const mistosProdsRow: CSSProperties = {
   display: "flex",
