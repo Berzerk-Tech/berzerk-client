@@ -6,6 +6,8 @@
 // regra morava dentro de `Separacao.tsx`, a folha da fila XG listava XG mas
 // não XXG/G1/G2/G3 — o mesmo bucket, visto de outro jeito.
 
+import { canonicalizeTamanho } from "./itemParecido";
+
 /**
  * Filas FIXAS da Separação (regra do Victor): só os 5 tamanhos que existem de
  * verdade na operação. Tamanhos raros são agrupados — o claim manda a lista de
@@ -38,4 +40,27 @@ export function queueFor(sizeKey: string): Queue {
   if (s === "PP") return "P";
   if (s === SEM_TAMANHO) return SEM_TAMANHO;
   return "XG";
+}
+
+/**
+ * Tamanhos de ROUPA que ficam guardados numa bancada (a própria fila e os
+ * raros do mesmo bucket). O resto que o `queueFor` joga na XG por falta de
+ * fila própria (tamanho único de boné/acessório, numeração, tamanho que a
+ * ingestão não conhece) NÃO está em bancada nenhuma. O G3 também fica de fora:
+ * a bancada da XG não guarda G3, a peça vem da prateleira (15/12/2026).
+ */
+const TAMANHOS_DE_BANCADA: ReadonlySet<string> = new Set([
+  "PP", "P", "M", "G", "GG", "XG", "XXG", "XGG", "G1", "G2", "G4", "G5", "G6", "G7", "G8",
+]);
+
+/**
+ * A peça deste tamanho já está na bancada da fila? É o recorte do Picking
+ * Geral dos mistos: o que está na bancada não vai pra folha. `queueFor` sozinho
+ * não serve: ele manda "qualquer outro" pra XG (pro pedido não ficar órfão), e
+ * com isso boné e tamanho único sumiam da folha da XG (15/12/2026).
+ */
+export function naBancada(tamanho: string | null | undefined, fila: string): boolean {
+  const t = canonicalizeTamanho(tamanho);
+  if (!t || !TAMANHOS_DE_BANCADA.has(t)) return false;
+  return queueFor(t) === fila.trim().toUpperCase();
 }

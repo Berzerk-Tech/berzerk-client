@@ -18,7 +18,7 @@
 
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { ApiError } from "../lib/api";
-import { SEM_TAMANHO, queueFor } from "../lib/filas";
+import { SEM_TAMANHO, naBancada } from "../lib/filas";
 import { posicaoTamanho } from "../lib/tamanhos";
 import { agregarLote } from "../lib/agregarLote";
 import { gerarPickingPdf, type PickingSecao } from "../lib/pickingPdf";
@@ -226,20 +226,18 @@ export function PickingGeralModal({
     if (!products) return [];
     const inc = (filters.includeProducts ?? []).map((t) => t.toLowerCase());
     const exc = (filters.excludeProducts ?? []).map((t) => t.toLowerCase());
-    // BUCKET, o mesmo do claim (lib/filas.ts): a fila XG tira também
-    // XXG/G1/G2/G3, a fila P tira PP. `queue.sizes` entra junto porque é a
-    // lista de tamanhos reais que o claim usou pra montar este lote.
-    const naBancada = (tamanho: string) =>
-      bancada !== null && (queueFor(tamanho) === bancada || queue.sizes.includes(tamanho));
+    // Só o que está de fato na bancada sai da folha (`naBancada`, lib/filas.ts):
+    // a fila XG tira XG/XXG/G1…, a fila P tira PP. Tamanho único (boné) e
+    // tamanho desconhecido caem na XG só por falta de fila e ficam na folha.
     return products.filter((p) => {
       const tamanho = p.tamanho?.trim().toUpperCase() || SEM_TAMANHO;
-      if (naBancada(tamanho)) return false;
+      if (bancada !== null && naBancada(tamanho, bancada)) return false;
       const nome = p.nome.toLowerCase();
       if (exc.some((t) => nome.includes(t))) return false;
       if (inc.length > 0 && !inc.some((t) => nome.includes(t))) return false;
       return true;
     });
-  }, [products, filters, bancada, queue.sizes]);
+  }, [products, filters, bancada]);
 
   // Seção à parte do pedido em conferência fora do recorte: só no escopo
   // LOTE (na fila inteira ele nem é dela) e sem passar pelo filtro de produto

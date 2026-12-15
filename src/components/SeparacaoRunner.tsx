@@ -5027,6 +5027,11 @@ const cardsViewport: CSSProperties = {
   minHeight: 0,
   overflowY: "auto",
   overflowX: "hidden",
+  // A barra reserva o lugar dela mesmo sem rolar. Sem isto o `useFitCards`
+  // entrava em laço: card estoura a altura → barra aparece → a largura cai →
+  // a 3ª coluna quebra pra baixo → o card encolhe → barra some → card cresce…
+  // e a mesa ficava piscando entre os dois layouts (15/12/2026).
+  scrollbarGutter: "stable",
   display: "flex",
   flexDirection: "column",
 };
