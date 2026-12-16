@@ -2264,6 +2264,21 @@ export function SeparacaoRunner({
     void trocarFiltroDevolvendo();
   };
 
+  /**
+   * Desliga o Filtro Mistos num clique (volta pro misto antigo). Só tira as
+   * estampas do filtro: nenhum pedido sai da mesa dela, com ou sem lista
+   * impressa (sem `mistosProdutos` nada fica "fora do filtro" por estampa).
+   */
+  const desligarFiltroMistos = () => {
+    const temLista = loteRef.current.some((o) => !!o.listaEm);
+    aplicarFiltros({ ...filtersRef.current, mistosProdutos: undefined });
+    showNotice(
+      temLista
+        ? 'Filtro Mistos desligado. Suas listas continuam com você. Pra puxar mistos sem filtro, use "Tirar nova lista".'
+        : "Filtro Mistos desligado. Seus pedidos continuam com você.",
+    );
+  };
+
   /** Sequência das trocas de filtro: só a mais nova devolve/puxa (as anteriores, ainda na fila, não fazem nada). */
   const filtroSeqRef = useRef(0);
   /** Trocas serializadas: devolver → puxar de uma termina antes de a próxima começar. */
@@ -2604,6 +2619,7 @@ export function SeparacaoRunner({
             setFiltersAba("mistos");
             setFiltersOpen(true);
           }}
+          onDesligarFiltroMistos={desligarFiltroMistos}
           faltaIds={faltaIds}
           nEmFalta={idsDevolviveisEmFalta.length}
           onDevolverEmFalta={podeDevolverEmFalta ? () => setDevolverFaltaOpen(true) : undefined}
@@ -3183,6 +3199,7 @@ function LoteSidebar({
   mistosProdutos,
   mistosImagens,
   onAbrirFiltroMistos,
+  onDesligarFiltroMistos,
   podeFiltrarMistos,
   faltaIds,
   nEmFalta,
@@ -3231,6 +3248,8 @@ function LoteSidebar({
   mistosProdutos: string[];
   mistosImagens: Record<string, string | null>;
   onAbrirFiltroMistos: () => void;
+  /** Desliga o filtro na hora, sem abrir o modal e sem devolver pedido. */
+  onDesligarFiltroMistos: () => void;
   /** Pedidos do lote com peça em falta no galpão (selo no card). */
   faltaIds: ReadonlySet<string>;
   /** Quantos deles dá pra devolver (fora o da mesa e os iniciados). */
@@ -3355,14 +3374,18 @@ function LoteSidebar({
         {mistosProdutos.length > 0 && (
           <div style={mistosWrap}>
             <button
+              type="button"
               style={mistosLig}
-              onClick={onAbrirFiltroMistos}
-              title="Abrir o Filtro Mistos"
+              onClick={onDesligarFiltroMistos}
+              title="Desligar o Filtro Mistos (seus pedidos continuam com você)"
             >
               <span style={mistosSw} aria-hidden="true">
                 <span style={mistosSwKnob} />
               </span>
               Filtro Mistos ativo
+            </button>
+            <button type="button" style={mistosResumoBtn} onClick={onAbrirFiltroMistos} title="Abrir o Filtro Mistos">
+              Trocar produtos
             </button>
             <button
               type="button"
