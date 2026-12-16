@@ -33,6 +33,33 @@ describe("tipoDoLeitor", () => {
   });
 });
 
+describe("HexaPad", () => {
+  it("reconhece nativo:hexapad com e sem porta", () => {
+    for (const h of ["nativo:hexapad", " Nativo:HexaPad ", "nativo:hexapad:COM5", "nativo:HEXAPAD:/dev/ttyACM0"]) {
+      expect(tipoDoLeitor(h)).toBe("nativo-hexapad");
+    }
+  });
+  it("não confunde com serial de nome parecido", () => {
+    expect(tipoDoLeitor("nativo:hexapadx")).toBe("nativo-serial");
+    expect(tipoDoLeitor("nativo:COM5")).toBe("nativo-serial");
+  });
+  it("porta, host e rótulo", () => {
+    expect(portaDoLeitor("nativo:hexapad")).toBeNull();
+    expect(portaDoLeitor("nativo:hexapad:COM5")).toBe("COM5");
+    expect(portaDoLeitor("nativo:hexapad:/dev/ttyACM0")).toBe("/dev/ttyACM0");
+    expect(hostDoLeitor("nativo-hexapad")).toBe("nativo:hexapad");
+    expect(hostDoLeitor("nativo-hexapad", "COM5")).toBe("nativo:hexapad:COM5");
+    expect(rotuloDoLeitor("nativo:hexapad")).toBe("HexaPad");
+    expect(rotuloDoLeitor("nativo:hexapad:COM5")).toBe("HexaPad COM5");
+    expect(descricaoMesaDesconectada("nativo:hexapad:COM5", "x")).toBe(
+      "Mesa RFID desconectada (HexaPad COM5): x",
+    );
+  });
+  it("preserva a URL de monitor ao sair do HexaPad", () => {
+    expect(hostDoLeitor("monitor", null, "nativo:hexapad")).toBe("http://localhost:9093");
+  });
+});
+
 describe("portaDoLeitor", () => {
   it("devolve a porta sem o baud", () => {
     expect(portaDoLeitor("nativo:COM5")).toBe("COM5");

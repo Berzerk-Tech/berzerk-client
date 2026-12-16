@@ -8,11 +8,20 @@
 // A serial NÃO é varrida sozinha de propósito: mandar bytes pra toda porta COM
 // acorda impressora térmica que estiver numa delas.
 //
+// A mesa Acura HexaPad-10 (módulo ThingMagic, serial USB CDC) é outro driver,
+// no mesmo estado público e na mesma thread (`hexapad.rs`):
+//   nativo:hexapad         → acha a porta USB serial sozinho
+//   nativo:hexapad:COM5    → porta explícita (Linux: nativo:hexapad:/dev/ttyACM0)
+// A tela não precisa saber qual mesa é: `usar`, `comando`, `tags`, etc. servem
+// às duas.
+//
 // Desenho: UMA thread é dona do aparelho. Os comandos do front só mudam o
 // estado DESEJADO (ler ou não, limpar, potência) e a thread converge pra ele.
 // Com isso nenhum comando fica preso esperando a mesa, e a thread vigia a
 // saúde o tempo todo, inclusive durante a leitura: cabo solto ou mesa travada
 // vira "desconectada" na tela em vez de "conectada e não lê".
+
+mod hexapad;
 
 use crate::gx_protocolo as gx;
 use serde::Serialize;
@@ -42,6 +51,8 @@ const MSG_MESA_ACORDANDO: &str = "a mesa não respondeu. Se acabou de ligar, esp
 pub enum Alvo {
     Hid,
     Serial { porta: String, baud: u32 },
+    /// Acura HexaPad-10 (protocolo ThingMagic). `porta: None` = acha sozinho.
+    Hexapad { porta: Option<String> },
 }
 
 /// `Some` quando o host configurado pede o leitor nativo.
@@ -58,6 +69,17 @@ pub fn alvo_do_host(host: &str) -> Option<Alvo> {
     let resto = resto.strip_prefix(':')?.trim();
     if resto.is_empty() || resto.eq_ignore_ascii_case("usb") || resto.eq_ignore_ascii_case("hid") {
         return Some(Alvo::Hid);
+    }
+    if resto.eq_ignore_ascii_case("hexapad") {
+        return Some(Alvo::Hexapad { porta: None });
+    }
+    if let Some(prefixo) = resto.get(..8) {
+        if prefixo.eq_ignore_ascii_case("hexapad:") {
+            let porta = resto[8..].trim();
+            return Some(Alvo::Hexapad {
+                porta: (!porta.is_empty()).then(|| porta.to_string()),
+            });
+        }
     }
     // Tela com "porta serial" escolhida e nenhuma porta ainda: serial sem porta (erro claro ao conectar).
     if resto.eq_ignore_ascii_case("serial") {
@@ -154,6 +176,12 @@ struct Publico {
     erro: Option<String>,
     /// A mesa está conectada mas não ligou a leitura pedida (recusou ou não respondeu).
     falha_inicio: Option<String>,
+    /// Modelo da mesa quando o driver sabe dizer (HexaPad + porta).
+    modelo: Option<String>,
+    /// Aviso do driver pra tela (ex.: HexaPad saiu do modo teclado).
+    aviso: Option<String>,
+    /// Potência que o operador escolheu na HexaPad, pra reaplicar ao reconectar.
+    potencia_hexapad: Option<u8>,
 }
 
 fn estado() -> MutexGuard<'static, Publico> {
@@ -174,6 +202,9 @@ fn estado() -> MutexGuard<'static, Publico> {
             faixa: None,
             erro: None,
             falha_inicio: None,
+            modelo: None,
+            aviso: None,
+            potencia_hexapad: None,
         })
     })
     .lock()
@@ -187,6 +218,47 @@ fn limpar_tags(p: &mut Publico) {
 }
 
 // --------------------------------------------------------------------- thread
+
+/// O que a thread precisa de uma mesa conectada, seja Gx (Cykeo) ou HexaPad.
+trait Mesa: Send {
+    fn alvo(&self) -> &Alvo;
+    /// Descrição do modelo pro status (`None` = o driver não diz).
+    fn modelo(&self) -> Option<String> {
+        None
+    }
+    /// Aviso pro operador mostrado no status (ex.: mesa trocada de modo).
+    fn aviso(&self) -> Option<String> {
+        None
+    }
+    /// Um passo de convergência pro estado desejado.
+    fn passo(
+        &mut self,
+        quer_ler: bool,
+        reiniciar: bool,
+        pot: Option<(u8, mpsc::Sender<Result<u8, String>>)>,
+    ) -> Result<(), String>;
+    /// Solta a mesa (trocou de alvo ou voltou pro iTAG Monitor).
+    fn liberar(&mut self);
+}
+
+impl Mesa for Conexao {
+    fn alvo(&self) -> &Alvo {
+        &self.alvo
+    }
+    fn passo(
+        &mut self,
+        quer_ler: bool,
+        reiniciar: bool,
+        pot: Option<(u8, mpsc::Sender<Result<u8, String>>)>,
+    ) -> Result<(), String> {
+        passo(self, quer_ler, reiniciar, pot)
+    }
+    fn liberar(&mut self) {
+        if self.lendo {
+            let _ = self.parar();
+        }
+    }
+}
 
 struct Conexao {
     t: Box<dyn Transporte>,
@@ -346,9 +418,20 @@ impl Conexao {
     }
 }
 
-/// Abre o aparelho e confirma que é a mesa (ela responde a "ler potência").
-fn conectar(alvo: &Alvo) -> Result<(Conexao, String), String> {
+/// Abre o aparelho e confirma que é a mesa.
+fn conectar(alvo: &Alvo) -> Result<(Box<dyn Mesa>, String), String> {
     match alvo {
+        Alvo::Hexapad { porta } => {
+            hexapad::conectar(alvo, porta.as_deref()).map(|(c, n)| (Box::new(c) as Box<dyn Mesa>, n))
+        }
+        _ => conectar_gx(alvo).map(|(c, n)| (Box::new(c) as Box<dyn Mesa>, n)),
+    }
+}
+
+/// Mesa Cykeo: confirma que é ela (responde a "ler potência").
+fn conectar_gx(alvo: &Alvo) -> Result<(Conexao, String), String> {
+    match alvo {
+        Alvo::Hexapad { .. } => Err("alvo HexaPad no caminho da mesa Gx".to_string()),
         Alvo::Hid => {
             let api = hidapi::HidApi::new().map_err(|e| format!("USB indisponível: {e}"))?;
             let mut achou = false;
@@ -492,7 +575,7 @@ fn passo(
 }
 
 fn trabalhar() {
-    let mut conexao: Option<Conexao> = None;
+    let mut conexao: Option<Box<dyn Mesa>> = None;
     let mut proxima_tentativa = Instant::now();
     loop {
         let (alvo, quer_ler, reiniciar, pot) = {
@@ -504,17 +587,17 @@ fn trabalhar() {
         // Trocou de alvo (ou voltou pro iTAG Monitor): solta o aparelho.
         if conexao
             .as_ref()
-            .is_some_and(|c| Some(&c.alvo) != alvo.as_ref())
+            .is_some_and(|c| Some(c.alvo()) != alvo.as_ref())
         {
             if let Some(mut c) = conexao.take() {
-                if c.lendo {
-                    let _ = c.parar();
-                }
+                c.liberar();
             }
             let mut p = estado();
             p.conectado = false;
             p.lendo = false;
             p.transporte.clear();
+            p.modelo = None;
+            p.aviso = None;
         }
 
         let Some(alvo) = alvo else {
@@ -528,10 +611,14 @@ fn trabalhar() {
         if conexao.is_none() && Instant::now() >= proxima_tentativa {
             match conectar(&alvo) {
                 Ok((c, nome)) => {
+                    let modelo = c.modelo();
+                    let aviso = c.aviso();
                     conexao = Some(c);
                     let mut p = estado();
                     p.conectado = true;
                     p.transporte = nome;
+                    p.modelo = modelo;
+                    p.aviso = aviso;
                     p.erro = None;
                 }
                 Err(e) => {
@@ -549,7 +636,7 @@ fn trabalhar() {
             continue;
         };
 
-        if let Err(e) = passo(c, quer_ler, reiniciar, pot) {
+        if let Err(e) = c.passo(quer_ler, reiniciar, pot) {
             conexao = None;
             proxima_tentativa = Instant::now() + Duration::from_millis(500);
             let mut p = estado();
@@ -557,6 +644,8 @@ fn trabalhar() {
             p.lendo = false;
             p.falha_inicio = None;
             p.transporte.clear();
+            p.modelo = None;
+            p.aviso = None;
             p.erro = Some(e);
         }
     }
@@ -631,7 +720,13 @@ pub fn comando(cmd: &str) -> Result<(), String> {
         estado().quer_ler = false;
         Ok(())
     } else if c.starts_with("limpar") {
-        limpar_tags(&mut estado());
+        let mut p = estado();
+        limpar_tags(&mut p);
+        // Na HexaPad as peças que continuam na mesa só voltam com a leitura
+        // contínua reiniciada (parar, limpar, iniciar); a Gx segue como sempre.
+        if matches!(p.alvo, Some(Alvo::Hexapad { .. })) {
+            p.reiniciar = true;
+        }
         Ok(())
     } else {
         Err(format!("comando desconhecido: {cmd}"))
@@ -683,6 +778,10 @@ pub struct StatusLeitor {
     pub potencia_min: Option<u8>,
     pub potencia_max: Option<u8>,
     pub erro: Option<String>,
+    /// Modelo da mesa quando o driver sabe dizer (ex.: "HexaPad COM5").
+    pub modelo: Option<String>,
+    /// Aviso do driver pra tela (ex.: "a HexaPad saiu do modo teclado").
+    pub aviso: Option<String>,
 }
 
 #[tauri::command]
@@ -699,6 +798,17 @@ pub fn leitor_nativo_status() -> StatusLeitor {
         potencia_min: p.faixa.map(|f| f.0),
         potencia_max: p.faixa.map(|f| f.1),
         erro: p.erro.clone(),
+        modelo: p.modelo.clone(),
+        aviso: p.aviso.clone(),
+    }
+}
+
+/// HexaPad: satura em 15 dBm (acima disso precisa de fonte extra). Gx: igual.
+fn limitar_potencia(alvo: Option<&Alvo>, dbm: u8) -> u8 {
+    if matches!(alvo, Some(Alvo::Hexapad { .. })) {
+        dbm.min(hexapad::POTENCIA_MAX_DBM)
+    } else {
+        dbm
     }
 }
 
@@ -711,6 +821,9 @@ pub async fn leitor_nativo_definir_potencia(dbm: u8) -> Result<u8, String> {
             if p.alvo.is_none() {
                 return Err("leitor nativo desligado".to_string());
             }
+            // HexaPad: teto de 15 dBm (acima disso precisa de fonte extra);
+            // pedido maior satura em vez de falhar. A Gx não muda.
+            let dbm = limitar_potencia(p.alvo.as_ref(), dbm);
             if let Some((min, max)) = p.faixa {
                 if dbm < min || dbm > max {
                     return Err(format!(
@@ -727,6 +840,13 @@ pub async fn leitor_nativo_definir_potencia(dbm: u8) -> Result<u8, String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Os testes mexem no estado global: quem o toca pega esta trava.
+#[cfg(test)]
+pub(crate) fn trava_de_teste() -> MutexGuard<'static, ()> {
+    static T: Mutex<()> = Mutex::new(());
+    T.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]
@@ -763,6 +883,60 @@ mod tests {
                 baud: 115_200
             })
         );
+    }
+
+    #[test]
+    fn host_nativo_hexapad() {
+        assert_eq!(
+            alvo_do_host("nativo:hexapad"),
+            Some(Alvo::Hexapad { porta: None })
+        );
+        assert_eq!(
+            alvo_do_host(" Nativo:HexaPad "),
+            Some(Alvo::Hexapad { porta: None })
+        );
+        assert_eq!(
+            alvo_do_host("nativo:hexapad:"),
+            Some(Alvo::Hexapad { porta: None })
+        );
+        assert_eq!(
+            alvo_do_host("nativo:hexapad:COM5"),
+            Some(Alvo::Hexapad {
+                porta: Some("COM5".into())
+            })
+        );
+        assert_eq!(
+            alvo_do_host("nativo:HEXAPAD:/dev/ttyACM0"),
+            Some(Alvo::Hexapad {
+                porta: Some("/dev/ttyACM0".into())
+            })
+        );
+        // Os atuais seguem iguais.
+        assert_eq!(alvo_do_host("nativo"), Some(Alvo::Hid));
+        assert_eq!(
+            alvo_do_host("nativo:COM5"),
+            Some(Alvo::Serial {
+                porta: "COM5".into(),
+                baud: 115_200
+            })
+        );
+        assert_eq!(
+            alvo_do_host("nativo:hexapadx"),
+            Some(Alvo::Serial {
+                porta: "hexapadx".into(),
+                baud: 115_200
+            })
+        );
+    }
+
+    #[test]
+    fn potencia_da_hexapad_satura_em_15_e_a_gx_nao_muda() {
+        let hexa = Alvo::Hexapad { porta: None };
+        assert_eq!(limitar_potencia(Some(&hexa), 27), 15);
+        assert_eq!(limitar_potencia(Some(&hexa), 15), 15);
+        assert_eq!(limitar_potencia(Some(&hexa), 10), 10);
+        assert_eq!(limitar_potencia(Some(&Alvo::Hid), 27), 27);
+        assert_eq!(limitar_potencia(None, 27), 27);
     }
 
     #[test]
@@ -860,6 +1034,7 @@ mod tests {
     // Os testes abaixo mexem no estado global: um só, em sequência.
     #[test]
     fn ciclo_completo_contra_mesa_falsa() {
+        let _g = trava_de_teste();
         // Mesa largada em inventário por uma sessão anterior: a sonda para,
         // lê potência e faixa.
         let mut c = mesa(vec![[0xA1; 12], [0xB2; 12]], true);

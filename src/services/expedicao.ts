@@ -15,16 +15,6 @@ import { mesclarCandidatos } from "../lib/candidatosTag";
 import { getStationId } from "../lib/station";
 import { isExpedicaoSimulacao } from "./expedicaoMode";
 import type { PeriodoUnicos } from "../lib/unicosExpedicao";
-import { blackLigado } from "../lib/blackPreferencia";
-import { blackAtivoEmCache } from "./black";
-
-/**
- * BLACK na fila Únicos (Nexus com `black` nas rotas de `/expedicao/unicos`): vai quando a estação ligou o
- * BLACK e o último resumo do servidor diz que ele está ativo. Nexus antigo ignora o campo.
- */
-function blackDosUnicos(): boolean {
-  return blackLigado() && blackAtivoEmCache();
-}
 import type { Me, OrderChannel, OrderItem, OrderStatus } from "./orders";
 
 /** Máx. de EPCs por chamada do epc-match (o servidor aceita 200; mesclamos no cliente). */
@@ -697,7 +687,7 @@ export const UNICOS_ERR = {
 export function getUnicos(periodo?: PeriodoUnicos | null): Promise<UnicosResponse> {
   if (isExpedicaoSimulacao()) return Promise.resolve(mockUnicos());
   // `de`/`ate`/`dia` só vão quando definidos (NEXUS_UNICOS_DIA.md); nexus antigo ignora.
-  const query = { ...recortePeriodo(periodo), ...(blackDosUnicos() ? { black: "1" } : {}) };
+  const query = { ...recortePeriodo(periodo) };
   if (Object.keys(query).length > 0) return apiRequest<UnicosResponse>("/expedicao/unicos", { query });
   return apiRequest<UnicosResponse>("/expedicao/unicos");
 }
@@ -729,7 +719,6 @@ export async function getUnicosPedidos(estampa: string, tamanho: string, cor?: s
       tamanho,
       ...(cor === undefined ? {} : { cor: cor ?? "" }),
       ...recortePeriodo(periodo),
-      ...(blackDosUnicos() ? { black: "1" } : {}),
     },
   });
   return r.pedidos ?? [];
@@ -769,7 +758,6 @@ export function separarUnico(args: {
       ...(args.cor === undefined ? {} : { cor: args.cor ?? "" }),
       ...(args.orderId ? { orderId: args.orderId } : {}),
       ...recortePeriodo(args.periodo),
-      ...(blackDosUnicos() ? { black: true } : {}),
       ...(args.leituras && args.leituras.length > 0 ? { leituras: args.leituras } : {}),
     },
   });
@@ -830,7 +818,6 @@ export function reservarImpressaoManual(args: {
       ...recortePeriodo(args.periodo),
       ...(estacao ? { estacaoId: estacao } : {}),
       ...(args.semOrderBump ? { semOrderBump: true } : {}),
-      ...(blackDosUnicos() ? { black: true } : {}),
     },
   });
 }

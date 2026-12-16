@@ -8,6 +8,7 @@ import {
   getDeviceConfig,
   setPrinter,
   setReader,
+  setEtiquetagemDireta,
   PRINTER_MODELS,
   READER_MODES,
   type ThermalPrinter,
@@ -45,6 +46,19 @@ import { listPrinters, printEngineStatus, type PrintEngineStatus, type PrintOutc
 import { getLabelPrinter, setLabelPrinter } from "../services/printerConfig";
 import { imprimirTeste } from "../lib/testPrint";
 import { invoke } from "@tauri-apps/api/core";
+import {
+  EPC_RE,
+  FILA_PADRAO_T820,
+  destinoDaFila,
+  enviarEtiqueta,
+  filaDoDestino,
+  gerarEpcDeTeste,
+  lerDestinoSalvo,
+  montarZpl,
+  salvarDestino,
+  textoDoErro,
+  type EnvioRfid,
+} from "../lib/impressoraRfid";
 import {
   tipoDoLeitor,
   portaDoLeitor,
@@ -99,6 +113,11 @@ export function SettingsPlaceholder({ onBack }: Props) {
             reader={config.reader}
             onSave={(r) => { setReader(r); refresh(); }}
           />
+        </div>
+
+        <div style={section}>
+          <SectionHeader kicker="Dispositivos" label="Impressora RFID direta (teste)" />
+          <ImpressoraRfidTesteCard />
         </div>
 
         <div style={section}>
@@ -451,7 +470,8 @@ function ReaderCard({
   const trocarTipo = (novo: TipoLeitor) => {
     if (novo === tipo) return;
     if (tipo === "monitor") setUrlMonitor(draft.itagHost);
-    const porta = novo === "nativo-serial" ? portaDoLeitor(reader.itagHost) : null;
+    const porta =
+      novo === "nativo-serial" || novo === "nativo-hexapad" ? portaDoLeitor(reader.itagHost) : null;
     setDraft({ ...draft, itagHost: hostDoLeitor(novo, porta, urlMonitor) });
   };
 
@@ -496,6 +516,7 @@ function ReaderCard({
             >
               <option value="nativo-usb">Direto pelo Berzerk Client (USB)</option>
               <option value="nativo-serial">Direto pelo Berzerk Client (porta serial)</option>
+              <option value="nativo-hexapad">Direto pelo Berzerk Client (mesa Acura HexaPad-10)</option>
               <option value="monitor">iTAG Monitor ou conector (programa à parte)</option>
             </select>
           </Field>
@@ -520,6 +541,24 @@ function ReaderCard({
               porta={portaDoLeitor(draft.itagHost) ?? ""}
               onChange={(p) => setDraft({ ...draft, itagHost: hostDoLeitor("nativo-serial", p) })}
             />
+          )}
+          {tipo === "nativo-hexapad" && (
+            <>
+              <PortaSerialField
+                porta={portaDoLeitor(draft.itagHost) ?? ""}
+                onChange={(p) => setDraft({ ...draft, itagHost: hostDoLeitor("nativo-hexapad", p) })}
+                rotuloVazio="Achar sozinha (USB serial)"
+                dica="Deixe em 'Achar sozinha' para o Client procurar a HexaPad nas portas USB, ou escolha a porta (ex.: COM5). Host salvo: nativo:hexapad ou nativo:hexapad:COM5."
+              />
+              <div style={portError}>
+                O Client põe a HexaPad em modo transparent ao conectar (ela deixa de digitar como teclado) e
+                NÃO devolve o modo sozinho: pra voltar ao teclado, CapsLock 5 vezes com a porta livre, ou
+                $off num terminal serial. Sem a porta informada, só acha mesas que se identificam como
+                Acura/HexaPad/ThingMagic. Feche qualquer outro programa que use a porta. Potência de 5 a 15
+                dBm (acima disso a mesa precisa de alimentação extra). Validado em bancada em 10/12/2026 com uma
+                peça; pilha densa ainda não testada.
+              </div>
+            </>
           )}
           {tipo === "nativo-usb" && (
             <div style={portError}>
@@ -580,7 +619,17 @@ function ReaderCard({
 
 // === Leitor nativo ===
 
-function PortaSerialField({ porta, onChange }: { porta: string; onChange: (p: string) => void }) {
+function PortaSerialField({
+  porta,
+  onChange,
+  rotuloVazio = "Selecione a porta…",
+  dica = "Porta COM onde a mesa está ligada (115200)",
+}: {
+  porta: string;
+  onChange: (p: string) => void;
+  rotuloVazio?: string;
+  dica?: string;
+}) {
   const [portas, setPortas] = useState<SerialPortInfo[]>([]);
   const [carregando, setCarregando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
@@ -600,7 +649,7 @@ function PortaSerialField({ porta, onChange }: { porta: string; onChange: (p: st
 
   const naLista = portas.some((p) => p.name === porta);
   return (
-    <Field label="Porta serial" hint="Porta COM onde a mesa está ligada (115200)">
+    <Field label="Porta serial" hint={dica}>
       <div style={{ display: "flex", gap: 8 }}>
         <select
           style={{ ...input, flex: 1 }}
@@ -608,7 +657,7 @@ function PortaSerialField({ porta, onChange }: { porta: string; onChange: (p: st
           value={porta}
           onChange={(e) => onChange(e.target.value)}
         >
-          <option value="">Selecione a porta…</option>
+          <option value="">{rotuloVazio}</option>
           {porta && !naLista && <option value={porta}>{porta} (não encontrada)</option>}
           {portas.map((p) => (
             <option key={p.name} value={p.name}>
@@ -688,6 +737,7 @@ function MesaNativaBloco({ rotulo, salvo }: { rotulo: string; salvo: boolean }) 
                 ? `Conectada (${rotulo})${status.lendo ? ` · ${status.etiquetas} etiquetas lidas` : ""}`
                 : `Desconectada${status.erro ? `: ${status.erro}` : ""}`}
       </div>
+      {status?.aviso && <div style={{ ...portError, marginTop: 8 }}>{status.aviso}</div>}
       {pode && status && dbm !== null && (
         <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
           <label style={radioLabel}>Potência: {dbm} dBm</label>
@@ -767,6 +817,8 @@ function RestReadTest({ host }: { host: string }) {
       while (!stopped && Date.now() < until) {
         try {
           const poll = await pollItagTags(host);
+          // Poll ok: erro de conexão anterior (ex.: porta errada) já não vale.
+          setError(null);
           setRaw((prev) => {
             const line = poll.raw_preview.trim() || "(vazio)";
             return prev[prev.length - 1] === line ? prev : [...prev.slice(-19), line];
@@ -1231,6 +1283,273 @@ function LabelPrinterCard() {
             </strong>
             {result.message && <code style={testDetail}>{result.message}</code>}
           </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// === Impressora RFID direta (teste) ===
+
+function ImpressoraRfidTesteCard() {
+  const [printers, setPrinters] = useState<string[]>([]);
+  const [destino, setDestino] = useState<string>(() => lerDestinoSalvo());
+  const [descricao, setDescricao] = useState("");
+  const [ean, setEan] = useState("");
+  const [epc, setEpc] = useState("");
+  const [confirmar, setConfirmar] = useState(false);
+  const [zpl, setZpl] = useState("");
+  const [ocupado, setOcupado] = useState(false);
+  const [envio, setEnvio] = useState<EnvioRfid | null>(null);
+  const [erro, setErro] = useState<string | null>(null);
+
+  useEffect(() => {
+    void listPrinters().then(setPrinters);
+  }, []);
+
+  const fila = filaDoDestino(destino);
+  const emLista = fila !== null && printers.includes(fila);
+  const tcp = /^tcp:/i.test(destino.trim());
+
+  const etiqueta = () => ({
+    descricao,
+    ean,
+    epcHex: epc.trim(),
+    confirmar: confirmar && tcp,
+  });
+
+  const mudarDestino = (d: string) => {
+    setDestino(d);
+    salvarDestino(d);
+  };
+
+  const gerarEpc = () => {
+    setErro(null);
+    try {
+      setEpc(gerarEpcDeTeste(ean));
+    } catch (e) {
+      setErro(textoDoErro(e));
+    }
+  };
+
+  const montar = () => {
+    setErro(null);
+    setEnvio(null);
+    if (!EPC_RE.test(epc.trim())) {
+      setErro("O EPC precisa ter exatamente 24 caracteres hexadecimais.");
+      return;
+    }
+    void montarZpl(etiqueta())
+      .then(setZpl)
+      .catch((e) => setErro(textoDoErro(e)));
+  };
+
+  const imprimir = () => {
+    setErro(null);
+    setEnvio(null);
+    if (!destino.trim()) {
+      setErro("Escolha o destino da impressora.");
+      return;
+    }
+    if (!EPC_RE.test(epc.trim())) {
+      setErro("O EPC precisa ter exatamente 24 caracteres hexadecimais.");
+      return;
+    }
+    setOcupado(true);
+    void enviarEtiqueta(destino.trim(), etiqueta())
+      .then((r) => {
+        setEnvio(r);
+        setZpl(r.zpl);
+      })
+      .catch((e) => setErro(textoDoErro(e)))
+      .finally(() => setOcupado(false));
+  };
+
+  return (
+    <div style={configCard}>
+      <EtiquetagemDiretaConfig printers={printers} />
+      <div style={portError}>
+        Ferramenta de teste: grava o EPC no chip e imprime 1 etiqueta direto na Printronix T820.
+        Ela não depende da opção de etiquetagem direta acima.
+      </div>
+
+      <Field
+        label="Destino"
+        hint={`Fila do Windows (a iTAG usa "${FILA_PADRAO_T820}") ou tcp:<ip> (porta 9100)`}
+      >
+        <select
+          style={input}
+          className="berzerk-input"
+          value={emLista ? (fila ?? "") : ""}
+          onChange={(e) => mudarDestino(destinoDaFila(e.target.value))}
+        >
+          <option value="">Outro destino (digite abaixo)</option>
+          {printers.map((p) => (
+            <option key={p} value={p}>
+              {p}
+            </option>
+          ))}
+        </select>
+        <input
+          style={{ ...input, marginTop: 8 }}
+          className="berzerk-input"
+          value={destino}
+          onChange={(e) => mudarDestino(e.target.value)}
+          placeholder={`fila:${FILA_PADRAO_T820}`}
+          spellCheck={false}
+        />
+      </Field>
+
+      <Field label="Descrição" hint="Texto da etiqueta (até 80 caracteres)">
+        <input
+          style={input}
+          className="berzerk-input"
+          value={descricao}
+          onChange={(e) => setDescricao(e.target.value)}
+          placeholder="Poliamida Tech Running - preta - Lettering - G"
+          maxLength={80}
+        />
+      </Field>
+
+      <Field label="EAN" hint="13 dígitos">
+        <input
+          style={input}
+          className="berzerk-input"
+          value={ean}
+          onChange={(e) => setEan(e.target.value)}
+          placeholder="7897439358981"
+          inputMode="numeric"
+          spellCheck={false}
+        />
+      </Field>
+
+      <Field label="EPC" hint="24 hex. O de teste usa serial na faixa alta (não colide com os da iTAG)">
+        <div style={{ display: "flex", gap: 8 }}>
+          <input
+            style={{ ...input, flex: 1 }}
+            className="berzerk-input"
+            value={epc}
+            onChange={(e) => setEpc(e.target.value.toUpperCase())}
+            placeholder="3035E2057C230E800000306C"
+            maxLength={24}
+            spellCheck={false}
+          />
+          <button type="button" style={btnGhost} className="berzerk-btn-ghost" onClick={gerarEpc}>
+            Gerar EPC de teste
+          </button>
+        </div>
+      </Field>
+
+      <label style={radioLabel}>
+        <input
+          type="checkbox"
+          checked={confirmar}
+          disabled={!tcp}
+          onChange={(e) => setConfirmar(e.target.checked)}
+          style={{ marginRight: 8 }}
+        />
+        Pedir confirmação de leitura (só TCP)
+      </label>
+
+      <div style={cardActions}>
+        <button type="button" style={btnGhost} className="berzerk-btn-ghost" onClick={montar}>
+          Montar ZPL
+        </button>
+      </div>
+
+      <Field label="ZPL (pré-visualização)" hint="Somente leitura: ao imprimir, o app monta o ZPL de novo a partir dos campos acima">
+        <textarea
+          style={{ ...input, minHeight: 180, resize: "vertical" }}
+          className="berzerk-input"
+          value={zpl}
+          readOnly
+          spellCheck={false}
+        />
+      </Field>
+
+      <div style={cardActions}>
+        <button
+          type="button"
+          style={btnPrimary}
+          className="berzerk-btn-primary"
+          onClick={imprimir}
+          disabled={ocupado}
+        >
+          {ocupado ? "Enviando…" : "Imprimir 1 etiqueta"}
+        </button>
+      </div>
+
+      {envio && (
+        <div style={portError}>
+          Enviado: {envio.bytesEnviados} bytes.
+          {envio.resposta !== null &&
+            ` Resposta da impressora: ${envio.resposta || "(vazia)"}`}
+        </div>
+      )}
+      {erro && <div style={{ ...portError, color: "var(--danger-text)" }}>{erro}</div>}
+    </div>
+  );
+}
+
+// Opt-in por PC: a Etiquetagem imprime direto na impressora RFID, com o EPC
+// emitido pelo Nexus. Desligada, tudo segue pela iTAG.
+function EtiquetagemDiretaConfig({ printers }: { printers: string[] }) {
+  const [cfg, setCfg] = useState(() => {
+    const c = getDeviceConfig().etiquetagemDireta;
+    return { ativo: c.ativo, destino: c.destino || lerDestinoSalvo() };
+  });
+  const salvar = (next: { ativo: boolean; destino: string }) => {
+    setCfg(next);
+    setEtiquetagemDireta(next);
+  };
+  const fila = filaDoDestino(cfg.destino);
+  const emLista = fila !== null && printers.includes(fila);
+  const semDestino = cfg.ativo && !cfg.destino.trim();
+
+  return (
+    <div>
+      <label style={radioLabel}>
+        <input
+          type="checkbox"
+          checked={cfg.ativo}
+          onChange={(e) => salvar({ ...cfg, ativo: e.target.checked })}
+          style={{ marginRight: 8 }}
+        />
+        Etiquetagem imprime direto por este app (EPC emitido pelo Nexus)
+      </label>
+      <div style={portError}>
+        Com a opção desligada, a etiquetagem segue pela iTAG.
+      </div>
+      <div style={portError}>
+        Pela fila do Windows, a etiqueta conta como enviada quando a fila aceita. Fila pausada ou
+        impressora parada: interrompa e confira o que saiu.
+      </div>
+      <Field label="Destino da etiquetagem direta" hint="Fila do Windows ou tcp:<ip> (porta 9100)">
+        <select
+          style={input}
+          className="berzerk-input"
+          value={emLista ? (fila ?? "") : ""}
+          onChange={(e) => salvar({ ...cfg, destino: destinoDaFila(e.target.value) })}
+        >
+          <option value="">Outro destino (digite abaixo)</option>
+          {printers.map((p) => (
+            <option key={p} value={p}>
+              {p}
+            </option>
+          ))}
+        </select>
+        <input
+          style={{ ...input, marginTop: 8 }}
+          className="berzerk-input"
+          value={cfg.destino}
+          onChange={(e) => salvar({ ...cfg, destino: e.target.value })}
+          placeholder={`fila:${FILA_PADRAO_T820}`}
+          spellCheck={false}
+        />
+      </Field>
+      {semDestino && (
+        <div style={{ ...portError, color: "var(--danger-text)" }}>
+          Escolha o destino: sem ele a etiquetagem continua pela iTAG.
         </div>
       )}
     </div>

@@ -26,6 +26,8 @@ import { beepError, beepOk } from "../lib/beep";
 import { fmtDataHora } from "../lib/datas";
 import { ordenarPorTamanho } from "../lib/tamanhos";
 import { AVISO_PEDIDO_SAIU, proximoPedidoAposRefresh } from "../lib/pedidoFixo";
+import { deixadosAoClicar, proximoDepoisDe } from "../lib/proximoDaMesa";
+import { avisoBuscaEsgotada, casaBusca, normalizarTermo, proximoPelaBusca } from "../lib/proximoDaBusca";
 import { LARGURA_CARD, imagemRedimensionada, miniatura } from "../lib/imagens";
 import { subscribeEventos } from "../lib/realtime";
 import {
@@ -88,12 +90,11 @@ import { avisoDevolvidosPorFiltro, contarOcultos, diaDeEmissao, partesDosOcultos
 import { conhecidosDoLote, mesclarLote, podeSerParcial } from "../lib/loteParcial";
 import { mesclarFiltrosIniciais, type DataDaSelecao } from "../lib/dataDaSelecao";
 import { PickingFiltersModal, emptyFilters, loadFilters, saveFilters, type Aba } from "./PickingFiltersModal";
+import { FiltroGalpaoModal } from "./FiltroGalpaoModal";
+import { podeFiltrarGalpao } from "../lib/filtroGalpao";
 import { chaveMisto, ordenarLoteMistos, pedidoMistoDoLote, produtosJaTirados } from "../lib/mistos";
 import { motivoDaFalhaDoLote, prepararFiltroDaNovaLista, reservarComRollback, type ReservaMistosResultado } from "../lib/reservaMistos";
 import { ApiError } from "../lib/api";
-import { tamanhosDaFila } from "../lib/black";
-import { blackAtivoEmCache, carregarBlack, type EstadoBlack } from "../services/black";
-import { blackLigado, useBlackLigado } from "../lib/blackPreferencia";
 import { SeloVariante } from "./SeloVariante";
 import { varianteNumerada } from "../lib/varianteNumerada";
 import {
@@ -361,6 +362,16 @@ function uniaoTermos(...listas: (string[] | undefined)[]): string[] {
  * aceita no máximo 100 termos (galpão com 70 + estação com 35 → 400 no lote
  * e a mesa parava; revisão 04/11).
  */
+/**
+ * Filtro do galpão (12/2026): Exclusão e Adição LOCAIS saíram (só a supervisão filtra, e pro galpão inteiro).
+ * O que ficou salvo na estação de antes é ignorado; data, Mistos e "só únicos" seguem.
+ */
+function semFiltroDeProduto(f: QueueFilters): QueueFilters {
+  if (!f.includeProducts?.length && !f.excludeProducts?.length) return f;
+  const { includeProducts: _i, excludeProducts: _e, ...resto } = f;
+  return resto;
+}
+
 function comGlobais(f: QueueFilters, globais: string[]): QueueFilters {
   if (globais.length === 0) return f;
   return { ...f, excludeProducts: uniaoTermos(f.excludeProducts, globais) };
@@ -379,17 +390,6 @@ function comGateMistos(f: QueueFilters, suporta: boolean): QueueFilters {
   if (suporta || !f.mistosProdutos?.length) return f;
   return { ...f, mistosProdutos: undefined };
 }
-
-/**
- * Filtro BLACK: o Nexus marca os pedidos vendidos além do estoque real e tira
- * da fila quem leva `black: true`. Só liga com a preferência da estação E o
- * servidor respondendo `ativo`; nada vai pra `excludeProducts`.
- */
-function comBlack(f: QueueFilters, ligado: boolean): QueueFilters {
-  return ligado ? { ...f, black: true } : f;
-}
-/** Leitura síncrona (localStorage + último valor do servidor): vale mesmo antes do próximo render. */
-const blackAgora = () => blackLigado() && blackAtivoEmCache();
 
 /** Array vazio ESTÁVEL (referência fixa) pros memos que dependem dele. */
 const SEM_PRODUTOS: string[] = [];
@@ -582,7 +582,7 @@ export function SeparacaoRunner({
   // que ela veio separar); nada é gravado até ela aplicar um.
   const [filters, setFilters] = useState<QueueFilters>(() => {
     if (pedidoInicial) return emptyFilters();
-    const salvos = loadFilters(queue.mode, queue.size, queue.canal);
+    const salvos = semFiltroDeProduto(loadFilters(queue.mode, queue.size, queue.canal));
     const iniciais = mesclarFiltrosIniciais(salvos, dataInicial);
     // Data vinda da seleção vira o filtro salvo da fila (carimbo de hoje).
     if (iniciais !== salvos) saveFilters(queue.mode, queue.size, iniciais, queue.canal);
@@ -620,13 +620,6 @@ export function SeparacaoRunner({
   const marcarEscritaPropria = useCallback((salvando: boolean) => {
     salvandoGlobalRef.current = salvando ? Number.MAX_SAFE_INTEGER : Date.now() + 4000;
   }, []);
-  // BLACK: o Nexus calcula (`GET /separacao/black`); aqui só o estado pro chip
-  // e o liga/desliga. Liga/desliga é da ESTAÇÃO (tela "Escolha a fila" e Filtro
-  // Inteligente), não da fila.
-  const [blackOn] = useBlackLigado();
-  const [blackEstado, setBlackEstado] = useState<EstadoBlack | null>(null);
-  const blackAtivo = blackOn && blackAtivoEmCache();
-  const blackPedidosFora = blackAtivo && blackEstado?.tipo === "ok" ? blackEstado.dados.totais.pedidos : null;
   const suportaMistos = useMemo(() => nexusSuportaMistos(lote), [lote]);
   const suportaMistosRef = useRef(suportaMistos);
   suportaMistosRef.current = suportaMistos;
@@ -641,8 +634,8 @@ export function SeparacaoRunner({
   locaisRef.current = filtrosLocais;
   /** O que recorta em memória: local (com o Filtro Mistos gateado pelo suporte) ∪ galpão. */
   const filtrosEfetivos = useMemo(
-    () => comGlobais(comBlack(comGateMistos(filters, suportaMistos), blackAtivo), termosDoGalpao),
-    [filters, suportaMistos, termosDoGalpao, blackAtivo],
+    () => comGlobais(comGateMistos(filters, suportaMistos), termosDoGalpao),
+    [filters, suportaMistos, termosDoGalpao],
   );
   const efetivosRef = useRef(filtrosEfetivos);
   efetivosRef.current = filtrosEfetivos;
@@ -682,6 +675,39 @@ export function SeparacaoRunner({
    */
   const [avisoAwb, setAvisoAwb] = useState<AwbJaColetadoAviso | null>(null);
 
+  /**
+   * Termo da busca da sidebar. Mora aqui (e não na sidebar) pra o "próximo" depois de
+   * concluir/pular/soltar enxergá-lo: com busca ativa o próximo é o que casa (10/12).
+   */
+  const [busca, setBuscaState] = useState("");
+  const buscaRef = useRef("");
+  /** Chip de lista da sidebar (estado aqui pro próximo pela busca ficar dentro da lista). */
+  const [listaSel, setListaSelState] = useState<string | null>(null);
+  const listaSelRef = useRef<string | null>(null);
+  const setListaSel = useCallback((v: string | null) => {
+    listaSelRef.current = v;
+    setListaSelState(v);
+  }, []);
+  /**
+   * Candidatos do próximo PELA BUSCA: na ordem da mesa, só o que passa nos filtros efetivos
+   * e, com chip de lista ativo, só daquela lista. (O clique manual num card segue livre.)
+   */
+  const candidatosDaBusca = useCallback(
+    (pedidos: Order[], pulados: Set<string>, filtros: QueueFilters): Order[] => {
+      const porProduto = !!filtros.mistosProdutos?.length && pedidos.some((o) => o.separationMode === "total");
+      const chip = listaSelRef.current;
+      const chipValido = chip !== null && pedidos.some((o) => chaveDaLista(o) === chip);
+      return ordenarLote(pedidos, pulados, queue.size, porProduto).filter(
+        (o) => passaNosFiltros(o, filtros, queue.size) && (!chipValido || chaveDaLista(o) === chip),
+      );
+    },
+    [queue.size],
+  );
+  const setBusca = useCallback((v: string) => {
+    buscaRef.current = v;
+    setBuscaState(v);
+  }, []);
+
   /** O pedido da mesa saiu da resposta do servidor (redistribuído/devolvido): aviso fixo até ela escolher outro. */
   const [pedidoSaiu, setPedidoSaiuState] = useState(false);
   const pedidoSaiuRef = useRef(false);
@@ -717,6 +743,9 @@ export function SeparacaoRunner({
   /** Pedidos que já receberam o `POST /separacao/:id/iniciar` nesta sessão —
    *  podado a cada `puxarLote` pro Set não virar o histórico do turno. */
   const iniciadosRef = useRef<Set<string>>(new Set());
+
+  /** Pedidos que ela pulou de propósito ao clicar num mais abaixo (ver `lib/proximoDaMesa`). */
+  const deixadosRef = useRef<Set<string>>(new Set());
 
   const candidatosDepoisDe = useCallback((id: string): string[] => {
     const seq = sequenciaRef.current;
@@ -795,7 +824,7 @@ export function SeparacaoRunner({
           claimLote({
             mode: queue.mode,
             sizes: queue.sizes,
-            filters: comBlack(locaisRef.current, blackAgora()),
+            filters: locaisRef.current,
             canal: queue.canal,
             ...(opts?.novaLista ? { novaLista: true } : {}),
             // Teto do lote só nos mistos; nos puros nunca vai.
@@ -847,7 +876,6 @@ export function SeparacaoRunner({
         if (orders.some((o) => !!o.listaEm)) presaNaListaRef.current = true;
         // Ordem de tentativa capturada ANTES de o lote ser substituído — a
         // sequência nova já não sabe onde o pedido concluído estava.
-        const candidatos = opts?.depoisDe ? candidatosDepoisDe(opts.depoisDe) : [];
         setLote(orders);
         loteRef.current = orders;
         // Pulado que saiu do lote (concluído por ela, devolvido, redistribuído)
@@ -868,7 +896,7 @@ export function SeparacaoRunner({
         // O gate do Filtro Mistos se decide pelo lote que ACABOU de chegar (no
         // primeiro claim o lote anterior era vazio e a ref ainda estava sem ele).
         const filtrosAgora = comGlobais(
-          comBlack(comGateMistos(locaisRef.current, nexusSuportaMistos(orders)), blackAgora()),
+          comGateMistos(locaisRef.current, nexusSuportaMistos(orders)),
           termosGlobais(globaisRef.current),
         );
         efetivosRef.current = filtrosAgora;
@@ -900,12 +928,34 @@ export function SeparacaoRunner({
             ? orders.filter((o) => new Set(novos ?? []).has(o.id) && !o.listaEm && !o.entregaEmMaos)
             : undefined;
         }
+        // BUSCA ativa (10/12): depois de concluir/soltar, o próximo é o que casa
+        // com a busca (lote inteiro, como a lista); acabou = limpa e segue a regra de sempre.
+        const daBusca = opts?.depoisDe
+          ? proximoPelaBusca({
+              termo: normalizarTermo(buscaRef.current),
+              lote: candidatosDaBusca(orders, puladosRef.current, filtrosAgora),
+              saiu: opts.depoisDe,
+              deixados: deixadosRef.current,
+            })
+          : null;
+        if (daBusca?.esgotou) {
+          showNotice(avisoBuscaEsgotada(buscaRef.current));
+          setBusca("");
+        }
+        const depoisDoQueSaiu = opts?.depoisDe
+          ? proximoDepoisDe(deixadosRef.current, opts.depoisDe, visiveisAgora)
+          : null;
         const proximo =
           (inicial ? orders.find((o) => o.id === inicial.id) : undefined) ??
           (decisao.tipo === "manter" ? decisao.pedido : undefined) ??
-          candidatos.map((id) => visiveisAgora.find((o) => o.id === id)).find(Boolean) ??
+          daBusca?.pedido ??
+          // Segue em frente a partir do que saiu, pela lista NOVA: pedido que
+          // chegou agora (mais antigo, vindo de outra mesa) entra na vez.
+          depoisDoQueSaiu?.pedido ??
           visiveisAgora[0] ??
           null;
+        // Deu a volta (só sobravam os que ela tinha pulado): a marca recomeça.
+        if (depoisDoQueSaiu?.voltou && !daBusca?.pedido) deixadosRef.current = new Set();
         if (proximo?.id !== atual?.id) resetLeitura();
         setOrder(proximo);
         setPhase(proximo ? "separating" : "empty");
@@ -940,7 +990,7 @@ export function SeparacaoRunner({
         }
       }
     },
-    [queue.mode, queue.sizes, resetLeitura, showNotice, candidatosDepoisDe, setPedidoSaiu],
+    [queue.mode, queue.sizes, resetLeitura, showNotice, setPedidoSaiu, setBusca, candidatosDaBusca],
   );
 
 
@@ -949,14 +999,7 @@ export function SeparacaoRunner({
     // Data escolhida na seleção das filas: a posse que ela já tinha de outro
     // dia volta pra fila e o lote é puxado de novo com a data (uma vez só).
     const aplicarDataDaEntrada = !!dataInicial && !pedidoInicial && !entradaAjustadaRef.current;
-    // BLACK ligado nesta estação: a primeira puxada espera (até 3 s) o resumo do servidor, senão o lote
-    // de entrada sairia sem o `black: true` e traria pedido que espera lote.
-    // Com o BLACK desligado a puxada é imediata, como sempre foi.
-    const primeiraPuxada = blackLigado()
-      ? Promise.race([carregarBlack(tamanhosDaFila(queue.mode, queue.sizes)), new Promise((r) => setTimeout(r, 3000))])
-          .catch(() => undefined)
-          .then(() => puxarLote())
-      : puxarLote();
+    const primeiraPuxada = puxarLote();
     void primeiraPuxada.then(() => {
       if (!aplicarDataDaEntrada || entradaAjustadaRef.current) return;
       entradaAjustadaRef.current = true;
@@ -972,6 +1015,7 @@ export function SeparacaoRunner({
     getMe()
       .then((me) => {
         if (alive) setExigirSupervisor(me.liberacaoSupervisorAtiva ?? true);
+        if (alive) setPodeFiltrar(podeFiltrarGalpao(me.permissions));
       })
       .catch(() => {
         /* padrão seguro já está no state */
@@ -1014,7 +1058,7 @@ export function SeparacaoRunner({
             const propria = Date.now() < salvandoGlobalRef.current;
             const frase = !propria && antes && g ? avisoDeMudancaNoGalpao(antes, g.termos, loteRef.current) : null;
             if (!propria) showNotice(frase ?? "Exclusão do galpão atualizada.");
-            efetivosRef.current = comGlobais(comBlack(locaisRef.current, blackAgora()), termosGlobais(g));
+            efetivosRef.current = comGlobais(locaisRef.current, termosGlobais(g));
             void puxarLote({ preservarAtual: true });
           }
         })
@@ -1039,28 +1083,6 @@ export function SeparacaoRunner({
       unsubscribe();
     };
   }, [puxarLote, showNotice]);
-
-  // BLACK ligado: lê o resumo do servidor (cache de 60 s no service) pro chip e
-  // pro `blackAtivo`. O recorte em si é do servidor a cada puxada: mudar o
-  // resumo não refaz o lote por conta própria.
-  const tamanhosBlack = useMemo(() => tamanhosDaFila(queue.mode, queue.sizes), [queue.mode, queue.sizes]);
-  useEffect(() => {
-    if (!blackOn) {
-      setBlackEstado(null);
-      return;
-    }
-    let vivo = true;
-    const buscar = () =>
-      carregarBlack(tamanhosBlack).then((e) => {
-        if (vivo) setBlackEstado(e);
-      });
-    void buscar();
-    const t = setInterval(() => void buscar(), 60_000);
-    return () => {
-      vivo = false;
-      clearInterval(t);
-    };
-  }, [blackOn, tamanhosBlack]);
 
   /**
    * Avisa o servidor que a conferência deste pedido COMEÇOU
@@ -1247,6 +1269,8 @@ export function SeparacaoRunner({
   const selecionarPedido = useCallback(
     (alvo: Order) => {
       if (completing || orderRef.current?.id === alvo.id) return;
+      // O que estava acima do pedido que ela escolheu fica pra depois.
+      deixadosRef.current = deixadosAoClicar(sequenciaRef.current, alvo.id);
       resetLeitura();
       setOrder(alvo);
       setPhase("separating");
@@ -1348,7 +1372,15 @@ export function SeparacaoRunner({
     const candidatos = candidatosDepoisDe(ord.id);
     const puladosNovos = new Set(puladosRef.current).add(ord.id);
     const visiveisAgora = ordemDaMesa(loteRef.current, puladosNovos, efetivosRef.current);
+    // Busca ativa: o próximo é o que casa (ordem da lista; este vai pro fim). Nada casa mais = limpa e segue normal.
+    const termoBusca = normalizarTermo(buscaRef.current);
+    const daBusca = proximoPelaBusca({
+      termo: termoBusca,
+      lote: candidatosDaBusca(loteRef.current, puladosNovos, efetivosRef.current),
+      saiu: ord.id,
+    });
     const proximo =
+      daBusca.pedido ??
       candidatos.map((id) => visiveisAgora.find((o) => o.id === id)).find(Boolean) ??
       visiveisAgora.find((o) => o.id !== ord.id) ??
       null;
@@ -1357,12 +1389,17 @@ export function SeparacaoRunner({
       showNotice("Este é o único pedido do seu lote agora — não há pra onde pular.");
       return;
     }
+    // Só limpa a busca com pulo confirmado, e não quando o único que casa é o próprio pedido da mesa.
+    if (daBusca.esgotou && !casaBusca(ord, termoBusca)) {
+      showNotice(avisoBuscaEsgotada(buscaRef.current));
+      setBusca("");
+    }
     puladosRef.current = puladosNovos;
     setPulados(puladosNovos);
     resetLeitura();
     setOrder(proximo);
     setPhase("separating");
-  }, [completing, candidatosDepoisDe, resetLeitura, showNotice]);
+  }, [completing, candidatosDepoisDe, resetLeitura, showNotice, setBusca, candidatosDaBusca]);
 
   /**
    * Sair da fila devolve o LOTE INTEIRO. Sem isto os pedidos reservados
@@ -1758,6 +1795,9 @@ export function SeparacaoRunner({
     void vigiarListas();
   }, [lote.length, vigiarListas]);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  // Filtro do galpão: só curadoria/admin (vem do `/me`); a separadora não tem botão de filtro.
+  const [galpaoOpen, setGalpaoOpen] = useState(false);
+  const [podeFiltrar, setPodeFiltrar] = useState(false);
   /** Aba com que o Filtro Inteligente abre (o indicador da sidebar abre em "mistos"). */
   const [filtersAba, setFiltersAba] = useState<Aba>("exclusao");
   /** produto → imagem dos marcados no Filtro Mistos (vem do modal ao aplicar). */
@@ -2042,7 +2082,7 @@ export function SeparacaoRunner({
   const aplicarGalpao = (g: ExclusoesGlobais) => {
     globaisRef.current = g;
     setExclusoesGlobais(g);
-    efetivosRef.current = comGlobais(comBlack(locaisRef.current, blackAgora()), termosGlobais(g));
+    efetivosRef.current = comGlobais(locaisRef.current, termosGlobais(g));
     void puxarLote({ preservarAtual: true });
   };
   const faltouConfirmar = async () => {
@@ -2190,7 +2230,7 @@ export function SeparacaoRunner({
     // (`locaisRef` vai no body do claim, `efetivosRef` recorta em memória).
     locaisRef.current = f;
     const fe = comGlobais(
-      comBlack(comGateMistos(f, suportaMistosRef.current), blackAgora()),
+      comGateMistos(f, suportaMistosRef.current),
       termosGlobais(globaisRef.current),
     );
     efetivosRef.current = fe;
@@ -2446,19 +2486,10 @@ export function SeparacaoRunner({
         {queue.mode === "total" && !pedidoInicial && (
           <SeletorQuantidadeMistos valor={quantidadeMistos} onChange={setQuantidadeMistos} semLimite={semLimiteMistos} />
         )}
-        <button
-          style={topBarBtn}
-          onClick={() => {
-            setFiltersAba("exclusao");
-            setFiltersOpen(true);
-          }}
-        >
-          Filtros{filtrosAtivos > 0 ? ` (${filtrosAtivos})` : ""}
-        </button>
-        {blackPedidosFora !== null && (
-          <span style={blackChipBarra} data-testid="chip-black">
-            BLACK · {blackPedidosFora.toLocaleString("pt-BR")} {blackPedidosFora === 1 ? "pedido fora" : "pedidos fora"}
-          </span>
+        {podeFiltrar && (
+          <button style={topBarBtn} onClick={() => setGalpaoOpen(true)}>
+            Filtro{termosDoGalpao.length > 0 ? ` (${termosDoGalpao.length})` : ""}
+          </button>
         )}
         <button style={topBarBtn} onClick={() => setHistoryOpen(true)}>
           🕐 Histórico
@@ -2545,6 +2576,10 @@ export function SeparacaoRunner({
           queue={queue}
           lote={visiveis}
           todos={lote}
+          busca={busca}
+          onBusca={setBusca}
+          listaSel={listaSel}
+          onListaSel={setListaSel}
           resumoListas={resumoListas}
           limiteListas={limiteListas}
           pulados={pulados}
@@ -2553,6 +2588,7 @@ export function SeparacaoRunner({
           onVerTodasAsDatas={() => aplicarFiltros({ ...filters, dateFrom: undefined, dateTo: undefined })}
           restantes={restantes}
           atualId={order?.id ?? null}
+          carregando={phase === "loading"}
           filters={filtrosLocais}
           data={dataSel}
           datasDoLote={datasDoLoteDela}
@@ -2561,6 +2597,7 @@ export function SeparacaoRunner({
           onEscolherData={escolherData}
           onAlternarSoUnicos={() => aplicarFiltros({ ...filters, soUnicos: filters.soUnicos ? undefined : true })}
           onPickingGeral={() => setPickingOpen(true)}
+          podeFiltrarMistos={queue.mode === "total" && !pedidoInicial}
           mistosProdutos={mistosAtivos}
           mistosImagens={imagensMistos}
           onAbrirFiltroMistos={() => {
@@ -2613,15 +2650,11 @@ export function SeparacaoRunner({
                 <p style={emptyText}>
                   Filtro ativo (data e/ou produto) — ele recorta o que entra no lote e o que
                   aparece aqui.{" "}
-                  <button
-                    style={inlineReconnect}
-                    onClick={() => {
-                      setFiltersAba("exclusao");
-                      setFiltersOpen(true);
-                    }}
-                  >
-                    revisar filtros
-                  </button>
+                  {podeFiltrar && (
+                    <button style={inlineReconnect} onClick={() => setGalpaoOpen(true)}>
+                      revisar filtro
+                    </button>
+                  )}
                 </p>
               )}
               {queue.mode === "total" && <SeletorQuantidadeMistos valor={quantidadeMistos} onChange={setQuantidadeMistos} semLimite={semLimiteMistos} />}
@@ -2826,8 +2859,23 @@ export function SeparacaoRunner({
           onCancel={() => setFaltouItem(null)}
         />
       )}
+      {galpaoOpen && (
+        <FiltroGalpaoModal
+          exclusoesIniciais={exclusoesGlobais}
+          canal={queue.canal}
+          onSalvando={marcarEscritaPropria}
+          onAviso={showNotice}
+          onAplicado={(l) => {
+            globaisRef.current = l;
+            setExclusoesGlobais(l);
+            aplicarFiltros(filtersRef.current);
+          }}
+          onClose={() => setGalpaoOpen(false)}
+        />
+      )}
       {filtersOpen && (
         <PickingFiltersModal
+          soMistos
           filters={filters}
           queue={queue}
           lote={lote}
@@ -3135,11 +3183,19 @@ function LoteSidebar({
   mistosProdutos,
   mistosImagens,
   onAbrirFiltroMistos,
+  podeFiltrarMistos,
   faltaIds,
   nEmFalta,
   onDevolverEmFalta,
   devolvendoFalta,
+  carregando,
+  busca,
+  onBusca: setBusca,
+  listaSel,
+  onListaSel: setListaSel,
 }: {
+  /** Lote ainda vindo do servidor: a lista vazia diz "carregando", não "lote vazio". */
+  carregando?: boolean;
   queue: { mode: SeparationMode; size: string; sizes: string[]; canal?: CanalSeparacao };
   /** JÁ na ordem local e JÁ filtrado — a sidebar não recorta nada por conta. */
   lote: Order[];
@@ -3169,7 +3225,9 @@ function LoteSidebar({
   onEscolherData: (r: RecorteData) => void;
   onAlternarSoUnicos: () => void;
   onPickingGeral: () => void;
-  /** Produtos do Filtro Mistos ativo (vazio = indicador escondido). */
+  /** Fila de mistos: o botão do Filtro Mistos aparece pra toda separadora, mesmo sem nada marcado (é a única entrada do modal). */
+  podeFiltrarMistos: boolean;
+  /** Produtos do Filtro Mistos ativo (vazio = botão desligado). */
   mistosProdutos: string[];
   mistosImagens: Record<string, string | null>;
   onAbrirFiltroMistos: () => void;
@@ -3180,8 +3238,12 @@ function LoteSidebar({
   /** Ausente = o nexus não aceita a rota (botão escondido). */
   onDevolverEmFalta?: () => void;
   devolvendoFalta: boolean;
+  /** Termo da busca (estado do runner: o "próximo" depois de concluir/pular o respeita). */
+  busca: string;
+  onBusca: (v: string) => void;
+  listaSel: string | null;
+  onListaSel: (v: string | null) => void;
 }) {
-  const [busca, setBusca] = useState("");
   const [mistosAberto, setMistosAberto] = useState<boolean>(lerMistosPainelAberto);
   const alternarMistos = () => {
     setMistosAberto((v) => {
@@ -3189,13 +3251,12 @@ function LoteSidebar({
       return !v;
     });
   };
-  const termo = busca.trim().toLowerCase();
+  const termo = normalizarTermo(busca);
   // Busca LOCAL: o lote inteiro já está em memória com os itens (até 50 nos
   // mistos) — ir ao servidor pra filtrar essa lista seria latência à toa.
   // Com termo, busca no lote INTEIRO (ignora data/produto do filtro): a
   // operadora que recuperou a lista impressa e não achava o pedido estava
   // com um recorte antigo escondendo (04/09).
-  const [listaSel, setListaSel] = useState<string | null>(null);
   const presaEmListas = resumoListas.length > 0;
   // Chip de lista (só exibição): some se a lista acabou.
   const listaAtiva = presaEmListas && resumoListas.some((r) => r.chave === listaSel) ? listaSel : null;
@@ -3228,7 +3289,9 @@ function LoteSidebar({
           <span style={sidebarCount}>
             {presaEmListas && totalListas !== null
               ? `${pendentesListas}/${totalListas} pendentes`
-              : `${lote.length} ${lote.length === 1 ? "pedido" : "pedidos"}`}
+              : carregando && lote.length === 0
+                ? "carregando…"
+                : `${lote.length} ${lote.length === 1 ? "pedido" : "pedidos"}`}
           </span>
           {comLista > 0 && (
             <span style={listaChip} title="Lista de picking impressa — estes pedidos ficam reservados">
@@ -3279,6 +3342,16 @@ function LoteSidebar({
         >
           {filters.soUnicos ? "✓ Só únicos (1 peça + bump): ligado" : "Só únicos (1 peça + bump)"}
         </button>
+        {podeFiltrarMistos && mistosProdutos.length === 0 && (
+          <div style={mistosWrap}>
+            <button type="button" style={mistosDeslig} onClick={onAbrirFiltroMistos} title="Abrir o Filtro Mistos">
+              <span style={mistosSwOff} aria-hidden="true">
+                <span style={mistosSwKnobOff} />
+              </span>
+              Filtro Mistos
+            </button>
+          </div>
+        )}
         {mistosProdutos.length > 0 && (
           <div style={mistosWrap}>
             <button
@@ -3375,7 +3448,7 @@ function LoteSidebar({
         ))}
         {visiveis.length === 0 && (
           <span style={sidebarEmpty}>
-            {termo ? "Nada encontrado no seu lote." : "Lote vazio."}
+            {termo ? "Nada encontrado no seu lote." : carregando ? "Carregando seus pedidos…" : "Lote vazio."}
           </span>
         )}
       </div>
@@ -3425,18 +3498,6 @@ function LoteSidebar({
         </div>
       )}
     </aside>
-  );
-}
-
-/** Casa o termo com número, cliente ou item (nome/EAN/SKU) do pedido. */
-function casaBusca(o: Order, termo: string): boolean {
-  if ((o.numero ?? "").toLowerCase().includes(termo)) return true;
-  if ((o.clienteNome ?? "").toLowerCase().includes(termo)) return true;
-  return o.items.some(
-    (it) =>
-      (it.nome ?? "").toLowerCase().includes(termo) ||
-      (it.ean ?? "").toLowerCase().includes(termo) ||
-      (it.sku ?? "").toLowerCase().includes(termo),
   );
 }
 
@@ -4980,6 +5041,11 @@ const cardsViewport: CSSProperties = {
   minHeight: 0,
   overflowY: "auto",
   overflowX: "hidden",
+  // A barra reserva o lugar dela mesmo sem rolar. Sem isto o `useFitCards`
+  // entrava em laço: card estoura a altura → barra aparece → a largura cai →
+  // a 3ª coluna quebra pra baixo → o card encolhe → barra some → card cresce…
+  // e a mesa ficava piscando entre os dois layouts (15/12/2026).
+  scrollbarGutter: "stable",
   display: "flex",
   flexDirection: "column",
 };
@@ -5164,6 +5230,16 @@ const mistosSwKnob: CSSProperties = {
   background: "#1a1405",
 };
 
+/** Filtro Mistos sem nada marcado: mesmo botão, apagado. */
+const mistosDeslig: CSSProperties = {
+  ...mistosLig,
+  background: "var(--bg-card)",
+  border: "1px solid var(--border-strong)",
+  color: "var(--text)",
+};
+const mistosSwOff: CSSProperties = { ...mistosSw, background: "var(--border-strong)" };
+const mistosSwKnobOff: CSSProperties = { ...mistosSwKnob, right: "auto", left: 2, background: "var(--bg-card)" };
+
 const mistosProdsRow: CSSProperties = {
   display: "flex",
   alignItems: "center",
@@ -5197,19 +5273,31 @@ const mistosMini: CSSProperties = {
 };
 
 
+/** Quadro da foto SEMPRE quadrado. A foto fica solta por cima (`absolute`):
+ *  como item de flex em coluna, o quadro tinha altura mínima = altura natural
+ *  da imagem, e foto em retrato esticava o quadro (08/12: cada card com a foto
+ *  de um tamanho). */
 const cardImageWrap: CSSProperties = {
   position: "relative",
+  flex: "0 0 auto",
+  width: "100%",
   aspectRatio: "1",
+  minHeight: 0,
+  overflow: "hidden",
   background: "var(--bg-elevated)",
 };
 
 /** Caixa da foto — o corte (cover / metade da composição) é do `FotoPeca`. */
 const cardImage: CSSProperties = {
+  position: "absolute",
+  inset: 0,
   width: "100%",
   height: "100%",
 };
 
 const cardImageEmpty: CSSProperties = {
+  position: "absolute",
+  inset: 0,
   width: "100%",
   height: "100%",
   display: "flex",
@@ -5266,17 +5354,24 @@ const cardBody: CSSProperties = {
   flexDirection: "column",
   gap: 8,
   padding: "10px 12px 12px",
+  flex: "1 1 auto",
 };
 
+/** Duas linhas fixas: nome curto ou comprido, EAN e "Faltou" ficam na mesma altura em todos os cards. */
 const cardName: CSSProperties = {
   fontSize: 14,
   fontWeight: 600,
   color: "var(--text)",
   lineHeight: 1.3,
-  minHeight: 36,
+  height: 37,
+  display: "-webkit-box",
+  WebkitLineClamp: 2,
+  WebkitBoxOrient: "vertical",
+  overflow: "hidden",
 };
 
 const cardFooter: CSSProperties = {
+  marginTop: "auto",
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
@@ -5556,17 +5651,6 @@ const topBarBtn: CSSProperties = {
   whiteSpace: "nowrap",
 };
 
-/** Chip discreto do BLACK: informa, não é botão. */
-const blackChipBarra: CSSProperties = {
-  padding: "6px 10px",
-  border: "1px solid var(--border)",
-  borderRadius: 999,
-  color: "var(--text-muted)",
-  fontSize: 11,
-  fontWeight: 600,
-  whiteSpace: "nowrap",
-};
-
 /** Sobressalente é BLOQUEIO, não aviso — vermelho de verdade, como no legado. */
 const extrasBanner: CSSProperties = {
   padding: "12px 32px",
@@ -5632,6 +5716,7 @@ const cardBodyDense: CSSProperties = {
   flexDirection: "column",
   gap: 3,
   padding: "6px 10px 8px",
+  flex: "1 1 auto",
 };
 
 const cardNameDense: CSSProperties = {
@@ -5639,7 +5724,7 @@ const cardNameDense: CSSProperties = {
   fontWeight: 600,
   color: "var(--text)",
   lineHeight: 1.25,
-  minHeight: 0,
+  height: 30,
   overflow: "hidden",
   display: "-webkit-box",
   WebkitLineClamp: 2,

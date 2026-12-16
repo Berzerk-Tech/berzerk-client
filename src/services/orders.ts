@@ -280,12 +280,6 @@ export type QueueFilters = {
    * Únicos ligada, são os que o gestor devolveu à separação. Nexus ≥ 0.10.32.
    */
   soUnicos?: boolean;
-  /**
-   * Filtro BLACK: o servidor tira da fila os pedidos que marcou
-   * como vendidos além do estoque real. Só vai quando a estação ligou e o
-   * servidor respondeu `ativo`. Não entra em `excludeProducts`.
-   */
-  black?: boolean;
 };
 
 /** Filtros → campos do body do claim (arrays vão como estão). */
@@ -297,7 +291,6 @@ function filtersBody(f?: QueueFilters): Record<string, unknown> {
   if (f.includeProducts?.length) out.includeProducts = f.includeProducts;
   if (f.excludeProducts?.length) out.excludeProducts = f.excludeProducts;
   if (f.soUnicos) out.soUnicos = true;
-  if (f.black) out.black = true;
   if (f.mistosProdutos?.length) {
     out.mistosProdutos = f.mistosProdutos;
     // Sempre junto de `mistosProdutos`: sem ele o nexus segue em P–XG.
@@ -324,7 +317,6 @@ export function getQueueCounts(filters?: QueueFilters, canal?: CanalSeparacao): 
         ? filters.excludeProducts.join(",")
         : undefined,
       soUnicos: filters?.soUnicos ? "true" : undefined,
-      black: filters?.black ? "1" : undefined,
     },
   });
 }
@@ -406,6 +398,8 @@ export function getQueueProducts(params: {
   dateTo?: string;
   filters?: QueueFilters;
   canal?: CanalSeparacao;
+  /** Inclui os pedidos presos pela lista do galpão e ignora reservas de outras operadoras (Filtro do galpão). */
+  semExclusaoGlobal?: boolean;
 }): Promise<QueueProductsResponse> {
   const f = params.filters;
   return comModo(params.mode, (mode) =>
@@ -422,7 +416,7 @@ export function getQueueProducts(params: {
         includeProducts: f?.includeProducts?.length ? f.includeProducts.join(",") : undefined,
         excludeProducts: f?.excludeProducts?.length ? f.excludeProducts.join(",") : undefined,
         soUnicos: f?.soUnicos ? "true" : undefined,
-        black: f?.black ? "1" : undefined,
+        semExclusaoGlobal: params.semExclusaoGlobal ? "true" : undefined,
       },
     }),
   );
@@ -485,7 +479,6 @@ export function getQueueDates(params: {
         includeProducts: f?.includeProducts?.length ? f.includeProducts.join(",") : undefined,
         excludeProducts: f?.excludeProducts?.length ? f.excludeProducts.join(",") : undefined,
         soUnicos: f?.soUnicos ? "true" : undefined,
-        black: f?.black ? "1" : undefined,
       },
     }),
   );
@@ -700,6 +693,46 @@ export type EntregaEmMaosResponse = {
  */
 export function getEntregaEmMaos(): Promise<EntregaEmMaosResponse | null> {
   return apiRequest<EntregaEmMaosResponse>("/separacao/entrega-em-maos").catch((e: unknown) => {
+    if (e instanceof ApiError && e.status === 404) return null;
+    throw e;
+  });
+}
+
+/**
+ * Panorama da Separação ("onde estão os pedidos"): contrato em
+ * `NEXUS_PANORAMA.md`. Uma chamada cobre os dois canais e todas as filas.
+ */
+export type PanoramaOperadora = {
+  /** `sub` do Cognito (compara com o da sessão pra marcar "Você"). */
+  sub: string;
+  nome: string | null;
+  pedidos: number;
+  pecas: number;
+  /** Quantos desses pedidos estão presos em lista impressa. */
+  naLista: number;
+  /** Menor `claimedAt` (ISO) entre esses pedidos. */
+  desde: string | null;
+  /** Números dos pedidos, ordem de claim, no máximo 60. */
+  numeros: string[];
+};
+
+export type PanoramaFila = {
+  canal: CanalSeparacao;
+  modo: "puro" | "mistos";
+  /** Tamanho predominante CRU; `null` = sem tamanho reconhecido. */
+  tamanho: string | null;
+  aguardando: number;
+  operadoras: PanoramaOperadora[];
+};
+
+export type PanoramaResponse = {
+  geradoEm: string;
+  filas: PanoramaFila[];
+};
+
+/** `GET /separacao/panorama`. `null` = nexus sem a rota (404): a tela não mostra o painel. */
+export function getPanorama(): Promise<PanoramaResponse | null> {
+  return apiRequest<PanoramaResponse>("/separacao/panorama").catch((e: unknown) => {
     if (e instanceof ApiError && e.status === 404) return null;
     throw e;
   });

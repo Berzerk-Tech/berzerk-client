@@ -51,6 +51,8 @@ export type ExclusoesGlobais = {
   podeMarcarFabrica?: boolean;
   /** `true` = o nexus aceita `POST /separacao/lote/devolver-em-falta` (detector de suporte). Ausente = sem o botão. */
   devolverEmFalta?: boolean;
+  /** `false` = a lista do galpão está DESLIGADA no Nexus: `termos` vem vazio e o Filtro Exclusão vale só nesta estação. Ausente = ligada. */
+  ativa?: boolean;
 };
 
 /** Texto do 403 `exclusao_global_nao_permitida` ao marcar/mudar pra "fábrica" sem ser supervisor. */

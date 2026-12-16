@@ -19,9 +19,6 @@ import { ApiError } from "../lib/api";
 import { getOperadorSub } from "../lib/operador";
 import { QUEUES, SEM_TAMANHO, queueFor, type Queue } from "../lib/filas";
 import { subscribeQueueChanged } from "../lib/realtime";
-import { useBlackLigado } from "../lib/blackPreferencia";
-import { blackAtivoEmCache, carregarBlack, type EstadoBlack } from "../services/black";
-import { BlackLotesModal } from "./BlackLotesModal";
 import { hojeSP } from "./PickingFiltersModal";
 import {
   filtrosDaData,
@@ -30,12 +27,15 @@ import {
   somarDias,
   type DataDaSelecao,
 } from "../lib/dataDaSelecao";
+import { resumoDaFila } from "../lib/panorama";
+import { PanoramaDaFila, PanoramaGeralModal } from "./PanoramaFilas";
 import {
   claimOrder,
   devolverLote,
   filaMercadoLivreDesligada,
   getEntregaEmMaos,
   getMeusPedidos,
+  getPanorama,
   getQueueCounts,
   pedidoIndisponivel,
   releaseSeparacao,
@@ -45,6 +45,7 @@ import {
   type EntregaEmMaosResponse,
   type LiberacaoSupervisor,
   type Order,
+  type PanoramaResponse,
   type QueueCounts,
 } from "../services/orders";
 import { descricaoMesaDesconectada } from "../lib/leitorNativo";
@@ -59,6 +60,8 @@ type Selected = string | null;
 
 /** Intervalo mínimo entre duas recargas da contagem da fila disparadas por evento (ver efeito abaixo). */
 const COUNTS_MIN_MS = 10_000;
+/** Espera antes de repetir o panorama depois de um 503 (foto ainda não pronta no nexus). */
+const PANORAMA_RETRY_503_MS = 5_000;
 
 export function Separacao({ onBack }: Props) {
   const rfid = useRfid();
@@ -98,14 +101,6 @@ export function Separacao({ onBack }: Props) {
   const confirmedRef = useRef(confirmed);
   confirmedRef.current = confirmed;
   const [counts, setCounts] = useState<QueueCounts | null>(null);
-  // Filtro BLACK: o Nexus calcula; a estação só liga/desliga. Ligado (e o servidor
-  // `ativo`), a contagem pede `black=1` na MESMA chamada de `/separacao/queues`.
-  const [blackOn, setBlackOn] = useBlackLigado();
-  const blackOnRef = useRef(blackOn);
-  blackOnRef.current = blackOn;
-  const [verLotesBlack, setVerLotesBlack] = useState(false);
-  const [blackEstado, setBlackEstado] = useState<EstadoBlack | null>(null);
-  const podeVerLotes = blackEstado?.tipo === "ok" && blackEstado.dados.podeVerLotes === true;
   const [authError, setAuthError] = useState<string | null>(null);
   /**
    * API fora do ar / rede / 5xx: sem isto a tela mostrava "0 pedidos" e a
@@ -114,6 +109,14 @@ export function Separacao({ onBack }: Props) {
    */
   const [redeError, setRedeError] = useState<string | null>(null);
   const recarregarRef = useRef<() => void>(() => {});
+  /**
+   * Panorama "onde estão os pedidos" (uma chamada cobre os dois canais).
+   * `panoramaIndisponivel` = nexus sem a rota (404): nunca mais chama e a tela
+   * fica como era, sem painel nem botão.
+   */
+  const [panorama, setPanorama] = useState<PanoramaResponse | null>(null);
+  const [panoramaIndisponivel, setPanoramaIndisponivel] = useState(false);
+  const [panoramaGeralOpen, setPanoramaGeralOpen] = useState(false);
   /** Pedidos que já são da operadora (lote de outra sessão/estação). */
   const [emAberto, setEmAberto] = useState<Order[]>([]);
   /** Qual lista o diálogo de devolver leva: a chave de UMA lista ou todas. */
@@ -149,18 +152,7 @@ export function Separacao({ onBack }: Props) {
     setMlDesligada(false);
     const load = () => {
       // Data da seleção (se houver, e só do dia em que foi escolhida): sem ela, a chamada é a de sempre.
-      // BLACK: o resumo (cache de 60 s) diz se o servidor está `ativo`; a contagem é UMA chamada.
-      const antes: Promise<unknown> = blackOnRef.current
-        ? carregarBlack().then((e) => {
-            if (alive) setBlackEstado(e);
-          })
-        : Promise.resolve();
-      antes
-        .then(() => {
-          const black = blackOnRef.current && blackAtivoEmCache();
-          const base = filtrosDaData(dataRef.current);
-          return getQueueCounts(black ? { ...base, black: true } : base, canal);
-        })
+      getQueueCounts(filtrosDaData(dataRef.current), canal)
         .then((c) => {
           if (!alive) return;
           setCounts(c);
@@ -228,6 +220,76 @@ export function Separacao({ onBack }: Props) {
       unsubscribe();
     };
   }, [canal, dataChave]);
+
+  // Panorama: mesma cadência das contagens (throttle com trailing + 60 s), mas
+  // independe do canal — uma chamada só. Erro de rede: fica o último panorama.
+  // Parado enquanto a mesa está aberta (`emMesa`): ninguém vê o painel e toda
+  // estação separando bateria no Nexus a cada `queue.changed`. Ao voltar pra
+  // tela de filas o efeito roda de novo e busca na hora.
+  const emMesa = confirmed !== null;
+  useEffect(() => {
+    if (panoramaIndisponivel || emMesa) return;
+    let alive = true;
+    let morto = false;
+    let seq = 0;
+    let aplicada = 0;
+    const load = () => {
+      if (morto) return;
+      const minha = ++seq;
+      getPanorama()
+        .then((p) => {
+          if (!alive) return;
+          // Resposta velha chegando depois de uma mais nova: descarta.
+          if (minha < aplicada) return;
+          aplicada = minha;
+          if (p === null) {
+            morto = true;
+            setPanoramaIndisponivel(true);
+            setPanorama(null);
+            return;
+          }
+          setPanorama(p);
+        })
+        .catch((e: unknown) => {
+          /* fica o último panorama, sem banner */
+          // 503 `panorama_indisponivel`: o nexus ainda não tem a foto no cache
+          // (partida a frio). Tenta de novo logo, em vez de esperar o próximo
+          // evento ou os 60 s; uma tentativa pendente por vez.
+          if (!alive || !(e instanceof ApiError) || e.status !== 503 || retry503 !== null) return;
+          retry503 = window.setTimeout(() => {
+            retry503 = null;
+            load();
+          }, PANORAMA_RETRY_503_MS);
+        });
+    };
+    let retry503: number | null = null;
+    load();
+    let ultimaEm = Date.now();
+    let pendente: number | null = null;
+    const loadLimitado = () => {
+      const falta = COUNTS_MIN_MS - (Date.now() - ultimaEm);
+      if (falta <= 0) {
+        ultimaEm = Date.now();
+        load();
+        return;
+      }
+      if (pendente !== null) return;
+      pendente = window.setTimeout(() => {
+        pendente = null;
+        ultimaEm = Date.now();
+        load();
+      }, falta);
+    };
+    const unsubscribe = subscribeQueueChanged(loadLimitado);
+    const id = setInterval(loadLimitado, 60_000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+      if (retry503 !== null) clearTimeout(retry503);
+      if (pendente !== null) clearTimeout(pendente);
+      unsubscribe();
+    };
+  }, [panoramaIndisponivel, emMesa]);
 
   // Lote em aberto de antes: app fechado no meio do turno, troca de estação,
   // sessão derrubada. Sem isto os pedidos ficariam reservados e invisíveis pra
@@ -638,6 +700,7 @@ export function Separacao({ onBack }: Props) {
           Você entra em <strong>uma fila por vez</strong>. Cada tamanho tem duas abas —{" "}
           <strong>Puro</strong> (grade única) e <strong>Mistos</strong> (grade mista) — o
           número é quantos pedidos estão prontos agora.
+          {panorama && " Clique numa fila pra ver quem está com os pedidos."}
         </p>
 
         <SeletorDeData
@@ -686,45 +749,10 @@ export function Separacao({ onBack }: Props) {
               {totalFor("puro") + totalFor("mistos")} pedidos no total
             </span>
           )}
-        </div>
-
-        <div style={blackRow}>
-          <div style={blackBotoes}>
-            <button
-              onClick={() => {
-                const v = !blackOn;
-                setBlackOn(v);
-                setCounts(null);
-                // Recarrega já com (ou sem) o BLACK.
-                setTimeout(() => recarregarRef.current(), 0);
-              }}
-              style={blackOn ? blackChipOn : blackChip}
-              role="switch"
-              aria-checked={blackOn}
-              title="Esconde os pedidos vendidos além do estoque real (peças subidas no site e ainda não recebidas)"
-            >
-              <span style={blackOn ? blackPontoOn : blackPonto} aria-hidden="true" />
-              BLACK
+          {panorama && (
+            <button type="button" style={verTodasLink} onClick={() => setPanoramaGeralOpen(true)}>
+              Ver todas as filas
             </button>
-            {blackOn && podeVerLotes && (
-              <button style={blackChip} onClick={() => setVerLotesBlack(true)}>
-                Ver lotes
-              </button>
-            )}
-          </div>
-          {blackOn && blackEstado && (
-            <span style={totalHint}>
-              {blackEstado.tipo === "indisponivel"
-                ? "BLACK indisponível neste servidor"
-                : blackEstado.tipo === "erro"
-                  ? `BLACK sem dados: ${blackEstado.mensagem}`
-                  : !blackEstado.dados.ativo
-                    ? "BLACK desligado pela gestão"
-                    : `${blackEstado.dados.totais.pedidos.toLocaleString("pt-BR")} pedidos fora pelo BLACK`}
-            </span>
-          )}
-          {verLotesBlack && (
-            <BlackLotesModal onClose={() => setVerLotesBlack(false)} />
           )}
         </div>
 
@@ -760,6 +788,16 @@ export function Separacao({ onBack }: Props) {
         </>
         )}
 
+        {panorama && effectiveSelected && !mlDesligada && (
+          <PanoramaDaFila
+            resumo={resumoDaFila(panorama, canal, mode, effectiveSelected, getOperadorSub())}
+            titulo={`${effectiveSelected === SEM_TAMANHO ? "Sem tamanho" : effectiveSelected} · ${mode === "mistos" ? "Mistos" : "Puro"}${canal === "mercado_livre" ? " · Mercado Livre" : ""}`}
+            atualizadoEm={panorama.geradoEm}
+            aviso={dataAtiva ? "Conta a fila inteira, sem os filtros da tela" : null}
+            onVerTodas={() => setPanoramaGeralOpen(true)}
+          />
+        )}
+
         <button
           onClick={() =>
             effectiveSelected &&
@@ -789,6 +827,9 @@ export function Separacao({ onBack }: Props) {
           />
         )}
       </main>
+      {panorama && panoramaGeralOpen && (
+        <PanoramaGeralModal panorama={panorama} onClose={() => setPanoramaGeralOpen(false)} />
+      )}
     </div>
   );
 }
@@ -1293,28 +1334,22 @@ const tabsRow: CSSProperties = {
   gap: 8,
 };
 
-const blackRow: CSSProperties = { display: "flex", flexDirection: "column", alignItems: "center", gap: 6 };
-const blackBotoes: CSSProperties = { display: "inline-flex", gap: 6 };
-const blackChip: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 6,
-  background: "transparent",
-  color: "var(--text-dim, var(--text))",
-  border: "1px solid var(--border, #444)",
-  borderRadius: 6,
-  padding: "4px 10px",
-  fontSize: 12,
-  fontWeight: 600,
-  cursor: "pointer",
-};
-const blackChipOn: CSSProperties = { ...blackChip, background: "var(--text)", color: "var(--bg-card)", borderColor: "var(--text)" };
-const blackPonto: CSSProperties = { width: 7, height: 7, borderRadius: 999, background: "var(--text-muted)" };
-const blackPontoOn: CSSProperties = { ...blackPonto, background: "#2ecc71" };
 const totalHint: CSSProperties = {
   fontFamily: "var(--font-mono)",
   fontSize: 11,
   color: "var(--text-faint)",
+};
+
+const verTodasLink: CSSProperties = {
+  background: "transparent",
+  border: "none",
+  padding: "4px 8px",
+  fontFamily: "inherit",
+  fontSize: 13,
+  fontWeight: 600,
+  color: "var(--text-secondary)",
+  textDecoration: "underline",
+  cursor: "pointer",
 };
 
 const modeTabs: CSSProperties = {

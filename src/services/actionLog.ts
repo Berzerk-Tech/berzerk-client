@@ -26,7 +26,8 @@ export type ActionLogInput = {
     | "reimpressao_enfileirada"
     | "movimentar"
     | "movimentar_falhou"
-    | "descartar_teste";
+    | "descartar_teste"
+    | "pendencia_descartada";
   batchId?: string | null;
   jobId?: string | null;
   details?: Record<string, unknown>;

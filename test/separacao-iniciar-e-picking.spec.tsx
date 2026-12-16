@@ -201,24 +201,6 @@ describe("iniciar só na primeira leitura", () => {
     expect(iniciarSeparacao).toHaveBeenCalledTimes(1);
   });
 
-  it("pedido só olhado sai do lote quando o filtro o exclui", async () => {
-    await montar();
-    fireEvent.click(screen.getByRole("button", { name: /Filtros/ }));
-    await drenar();
-    fireEvent.click(screen.getByRole("button", { name: /Não achou\? Tirar tudo que contém/ }));
-    fireEvent.change(screen.getByPlaceholderText(/Adicionar termo manual/i), {
-      target: { value: "Calça" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: /^Adicionar$/ }));
-    await drenar();
-    fireEvent.click(screen.getByRole("button", { name: /^Aplicar/ }));
-    await drenar();
-
-    // Nunca foi iniciado ⇒ o servidor devolveu à fila e a mesa seguiu.
-    expect(iniciarSeparacao).not.toHaveBeenCalled();
-    await waitFor(() => expect(screen.queryByText("#700001")).toBeNull());
-    expect(screen.getAllByText("#700002").length).toBeGreaterThan(0);
-  });
 });
 
 describe("Meu lote com pedido em conferência fora do filtro", () => {
@@ -245,36 +227,6 @@ describe("Meu lote com pedido em conferência fora do filtro", () => {
     getQueueProducts.mockReset().mockResolvedValue({ products: [] });
   });
   afterEach(() => cleanup());
-
-  it("fica à parte na sidebar e numa seção própria do Picking Geral", async () => {
-    await montar();
-    // Conferência COMEÇADA no pedido com calça: ele não volta pra fila.
-    await lerPecaDe(COM_CALCA, "E28011AAAAAAAAAAAAAA0001");
-    expect(iniciarSeparacao).toHaveBeenCalledWith("ord-1");
-
-    // Agora o filtro exclui calça.
-    fireEvent.click(screen.getByRole("button", { name: /Filtros/ }));
-    await drenar();
-    fireEvent.click(screen.getByRole("button", { name: /Não achou\? Tirar tudo que contém/ }));
-    fireEvent.change(screen.getByPlaceholderText(/Adicionar termo manual/i), {
-      target: { value: "Calça" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: /^Adicionar$/ }));
-    await drenar();
-    fireEvent.click(screen.getByRole("button", { name: /^Aplicar/ }));
-    await drenar();
-
-    // Ele continua na mesa (tem leitura) e agora aparece MARCADO na sidebar.
-    expect(screen.getAllByText("#700001").length).toBeGreaterThan(0);
-    expect(screen.getByText(/em conferência · fora do filtro/i)).toBeTruthy();
-
-    // Picking Geral, escopo "Meu lote": a calça sai numa seção própria.
-    fireEvent.click(screen.getAllByRole("button", { name: /Picking Geral/ })[0]);
-    await drenar();
-    expect(screen.getByText("Em conferência (fora do filtro)")).toBeTruthy();
-    expect(screen.getAllByText("Calça Cargo Preta - M").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Camiseta Oversized Zeus - M").length).toBeGreaterThan(0);
-  });
 
   it("sem pedido fora do recorte não existe a seção", async () => {
     await montar();

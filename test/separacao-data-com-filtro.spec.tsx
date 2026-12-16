@@ -182,42 +182,6 @@ describe("seletor Data com filtro de produto ativo", () => {
   });
   afterEach(() => cleanup());
 
-  it("lista as datas do lote dela mesmo com a fila esgotada pelo filtro", async () => {
-    // Filtro de produto JÁ ativo — a ordem que quebrava em campo.
-    localStorage.setItem(
-      "berzerk_picking_filters_v2",
-      JSON.stringify({ "normal:M": { excludeProducts: ["Regata Atlas - M"] } }),
-    );
-    await montar();
-
-    // A sidebar já recorta pelo produto: a Regata sai, as camisetas ficam.
-    expect(screen.queryByText("#700003")).toBeNull();
-    expect(screen.getAllByText("#700001").length).toBeGreaterThan(0);
-
-    fireEvent.click(screen.getByRole("button", { name: /^Data ▾$/ }));
-    const item = await waitFor(() => screen.getByRole("button", { name: /27\/08\/2026/ }), {
-      timeout: 2000,
-    });
-    expect(screen.queryByText("Carregando datas…")).toBeNull();
-    // Os dois dias do lote dela, não só o que a fila (vazia) traria.
-    expect(screen.getByRole("button", { name: /26\/08\/2026/ })).toBeTruthy();
-
-    await act(async () => { fireEvent.click(item); });
-    await drenar();
-
-    // 1) o dia único foi pro servidor sem perder o filtro de produto
-    expect(filtrosDoUltimoClaim()).toMatchObject({
-      dateFrom: "2026-08-27",
-      dateTo: "2026-08-27",
-      excludeProducts: ["Regata Atlas - M"],
-    });
-    // 2) o botão passa a mostrar a data escolhida
-    expect(screen.getAllByRole("button", { name: /27\/08\/2026 ▾/ }).length).toBeGreaterThan(0);
-    // 3) a sidebar recorta pelo dia (o pedido de 26/08 sai)
-    await waitFor(() => expect(screen.queryByText("#700001")).toBeNull());
-    expect(screen.getAllByText("#700002").length).toBeGreaterThan(0);
-  });
-
   it("soma fila e lote na contagem, sem contar o mesmo pedido duas vezes", async () => {
     // Sem filtro de produto: a fila responde 12/5 (total 20, 3 sem data) e o
     // lote dela tem 1 pedido em 26/08 e 2 em 27/08.
@@ -231,7 +195,7 @@ describe("seletor Data com filtro de produto ativo", () => {
     expect(screen.getByRole("button", { name: /Todos\s*\(23\)/ })).toBeTruthy();
   });
 
-  it("com filtro de ADIÇÃO: escolher a data continua funcionando e o menu reabre cheio", async () => {
+  it("Adição salva de antes é ignorada (12/2026): a data funciona e o claim não leva includeProducts", async () => {
     localStorage.setItem(
       "berzerk_picking_filters_v2",
       JSON.stringify({ "normal:M": { includeProducts: ["Camiseta"] } }),
@@ -246,8 +210,8 @@ describe("seletor Data com filtro de produto ativo", () => {
     expect(filtrosDoUltimoClaim()).toMatchObject({
       dateFrom: "2026-08-26",
       dateTo: "2026-08-26",
-      includeProducts: ["Camiseta"],
     });
+    expect(filtrosDoUltimoClaim().includeProducts).toBeUndefined();
 
     // Reabrir: o dia escolhido continua clicável (o lote agora só tem ele) e
     // "Todos" segue disponível pra desfazer o recorte.
@@ -304,7 +268,7 @@ describe("seletor Data com filtro de produto ativo", () => {
     ).toBeGreaterThan(0);
   });
 
-  it("data vinda da seleção sobrepõe a salva, mantém os outros filtros e é gravada", async () => {
+  it("data vinda da seleção sobrepõe a salva e é gravada; a Exclusão local de antes sai", async () => {
     localStorage.setItem(
       "berzerk_picking_filters_v2",
       JSON.stringify({ "normal:M": { excludeProducts: ["Regata Atlas - M"] } }),
@@ -313,8 +277,8 @@ describe("seletor Data com filtro de produto ativo", () => {
     expect(filtrosDoUltimoClaim()).toMatchObject({
       dateFrom: "2026-08-27",
       dateTo: "2026-08-27",
-      excludeProducts: ["Regata Atlas - M"],
     });
+    expect(filtrosDoUltimoClaim().excludeProducts).toBeUndefined();
     const salvo = JSON.parse(localStorage.getItem("berzerk_picking_filters_v2")!)["normal:M"];
     expect(salvo.dateFrom).toBe("2026-08-27");
     expect(typeof salvo.salvoEm).toBe("string");
