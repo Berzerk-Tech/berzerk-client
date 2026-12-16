@@ -360,6 +360,50 @@ describe("SeparacaoRunner — Filtro Mistos: fallback de tamanho e corpo do clai
     expect(screen.queryByText(/Filtro Exclusão|Filtro Adição/)).toBeNull();
   });
 
+  for (const comLista of [true, false]) {
+    it(`desliga o Filtro Mistos num clique, sem abrir o modal nem devolver pedido (${comLista ? "com" : "sem"} lista impressa)`, async () => {
+      const o = pedido(1);
+      o.separationMode = "total";
+      o.listaEm = comLista ? "2026-12-16T12:00:00.000Z" : null;
+      o.items = [
+        { ...o.items[0], nome: "Leg Day - M", produto: "Leg Day", tamanho: "M" },
+        { ...o.items[1], nome: "Myth - G", produto: "Myth", tamanho: "G" },
+      ];
+      const orders = await import("../src/services/orders");
+      const devolver = vi.mocked(orders.devolverLote);
+      devolver.mockClear();
+      vi.mocked(orders.getMeusPedidos).mockResolvedValue({ orders: [o] } as never);
+      claimLote.mockReset().mockResolvedValue({ orders: [o], fila: { restantes: 0 } });
+      localStorage.setItem("berzerk_picking_filters_v2", JSON.stringify({ "total:M": { mistosProdutos: ["Myth"] } }));
+      await montarRunner({ mode: "total", size: "M", sizes: ["M"] });
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Filtro Mistos ativo" })); });
+      await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+      expect(screen.queryByText("Filtro Inteligente")).toBeNull();
+      expect(screen.queryByText("Filtro Mistos ativo")).toBeNull();
+      expect(screen.getByRole("button", { name: "Filtro Mistos" })).toBeTruthy();
+      expect(screen.getByText(/Filtro Mistos desligado/)).toBeTruthy();
+      expect(devolver).not.toHaveBeenCalled();
+      expect(screen.getAllByText(new RegExp(String(o.numero))).length).toBeGreaterThan(0);
+      const salvo = JSON.parse(localStorage.getItem("berzerk_picking_filters_v2") ?? "{}");
+      expect(salvo["total:M"]?.mistosProdutos).toBeUndefined();
+      if (!comLista) expect(claimLote.mock.calls.at(-1)![0].filters?.mistosProdutos).toBeUndefined();
+    });
+  }
+
+  it("com o filtro ligado, 'Trocar produtos' abre o modal", async () => {
+    const o = pedido(1);
+    o.separationMode = "total";
+    o.items = [
+      { ...o.items[0], nome: "Leg Day - M", produto: "Leg Day", tamanho: "M" },
+      { ...o.items[1], nome: "Myth - G", produto: "Myth", tamanho: "G" },
+    ];
+    claimLote.mockReset().mockResolvedValue({ orders: [o], fila: { restantes: 0 } });
+    localStorage.setItem("berzerk_picking_filters_v2", JSON.stringify({ "total:M": { mistosProdutos: ["Myth"] } }));
+    await montarRunner({ mode: "total", size: "M", sizes: ["M"] });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Trocar produtos" })); });
+    expect(screen.getByText("Filtro Inteligente")).toBeTruthy();
+  });
+
   it("fila de puros não mostra o botão do Filtro Mistos", async () => {
     claimLote.mockReset().mockResolvedValue({ orders: [pedido(1)], fila: { restantes: 0 } });
     await montarRunner(QUEUE);
