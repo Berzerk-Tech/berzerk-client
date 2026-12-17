@@ -58,6 +58,7 @@ import {
   classificarErroTrocaTag,
   decidirSemMatch,
   candidatosParaFaltante,
+  trocaAutomaticaDeUnico,
   mensagemTrocaTag,
   prepararCandidatos,
   restantesAposTroca,
@@ -188,6 +189,10 @@ function rotuloBumpDoErro(code: string, ob: { produtoNome: string; tamanho?: str
   return `Falta: ${item}`;
 }
 const RESOLVE_DEBOUNCE_MS = 250;
+// Peça de Único sem pedido (17/12): a mesa usa a peça no pedido sugerido sozinha depois
+// deste tempo com a MESMA peça, e só ela, no leitor. Qualquer mudança na mesa cancela e a
+// tela de candidatos segue manual (pacote de misto termina de aparecer bem antes disso).
+const AUTO_TROCA_UNICO_MS = 1500;
 // Peças na mesa sem pedido resolvido (separação atrasada, rede, etc.): tenta de
 // novo sozinho — o operador não tem mouse/teclado, "Nova leitura" é exceção.
 const RESOLVE_RETRY_MS = 4000;
@@ -454,10 +459,20 @@ export function Expedicao({ onBack }: Props) {
   // A última falha do Únicos foi definitiva (não adianta repetir o POST pro mesmo conjunto da mesa).
   const unicoFalhaDefinitivaRef = useRef(false);
   const resolveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Troca de tag sem toque do Único (`AUTO_TROCA_UNICO_MS`); a função é lida por ref porque nasce depois do `doResolve`.
+  const autoTrocaTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const usarPecaRef = useRef<((c: CandidatoTag, p: CandidatoPedido) => Promise<void>) | null>(null);
+  // Uma tentativa automática por peça enquanto ela está na mesa (recusa do Nexus não vira laço de bipe).
+  const autoTentadasRef = useRef<Set<string>>(new Set());
+  const cancelarAutoTroca = useCallback(() => {
+    if (autoTrocaTimer.current) clearTimeout(autoTrocaTimer.current);
+    autoTrocaTimer.current = null;
+  }, []);
   // Desmontou: o retry agendado não pode disparar depois.
   useEffect(
     () => () => {
       if (resolveTimer.current) clearTimeout(resolveTimer.current);
+      if (autoTrocaTimer.current) clearTimeout(autoTrocaTimer.current);
     },
     [],
   );
@@ -642,6 +657,7 @@ export function Expedicao({ onBack }: Props) {
       lastSigRef.current = "";
       lastFailSigRef.current = "";
       failTentativasRef.current = 0;
+      autoTentadasRef.current.clear();
       return;
     }
     // Só o pacote já expedido na mesa (oscilando no leitor): não re-pergunta,
@@ -712,6 +728,21 @@ export function Expedicao({ onBack }: Props) {
           // Estado definitivo até a operadora decidir: sem retry automático.
           lastFailSigRef.current = sigNow;
           setFlow({ kind: "candidatos", candidatos: decisao.candidatos, exigePin: decisao.exigePin, posicao: 1, total: decisao.candidatos.length });
+          // Único sem ambiguidade: usa a peça sozinha se a mesa ficar parada (qualquer mudança cancela).
+          cancelarAutoTroca();
+          const auto = trocaAutomaticaDeUnico(decisao.candidatos, epcs, decisao.exigePin);
+          if (auto && !autoTentadasRef.current.has(auto.candidato.epc)) {
+            autoTrocaTimer.current = setTimeout(() => {
+              autoTrocaTimer.current = null;
+              const f = flowRef.current;
+              const naMesa = Array.from(mesaRef.current).filter((e) => !processedRef.current.has(e));
+              if (f.kind !== "candidatos" || f.faltante || f.candidatos[0]?.epc !== auto.candidato.epc) return;
+              if (trocandoTagRef.current || pinTrocaRef.current !== null) return;
+              if (!trocaAutomaticaDeUnico(f.candidatos, naMesa, f.exigePin)) return;
+              autoTentadasRef.current.add(auto.candidato.epc);
+              void usarPecaRef.current?.(auto.candidato, auto.pedido);
+            }, AUTO_TROCA_UNICO_MS);
+          }
           return;
         }
         if (!retrying)
@@ -1651,6 +1682,7 @@ export function Expedicao({ onBack }: Props) {
     if (sig !== lastSigRef.current) {
       lastSigRef.current = sig;
       mesaRef.current = new Set(mesa);
+      cancelarAutoTroca();
       if (resolveTimer.current) clearTimeout(resolveTimer.current);
       resolveTimer.current = setTimeout(() => void doResolve(), RESOLVE_DEBOUNCE_MS);
     }
@@ -1679,6 +1711,7 @@ export function Expedicao({ onBack }: Props) {
    * atual é reavaliada, pra não perder peça trocada durante a tela.
    */
   const cancelarCandidatos = () => {
+    cancelarAutoTroca();
     const f = flowRef.current;
     if (f.kind === "candidatos") for (const c of f.candidatos) ignorarCandidatosRef.current.add(c.epc.toUpperCase());
     setPinTroca(null);
@@ -1712,6 +1745,7 @@ export function Expedicao({ onBack }: Props) {
       return;
     }
     if (trocandoTagRef.current) return;
+    cancelarAutoTroca();
     if (!liberacao && f.exigePin) {
       setPinTroca({ candidato, pedido });
       return;
@@ -1790,6 +1824,7 @@ export function Expedicao({ onBack }: Props) {
       setTrocandoTag(false);
     }
   };
+  usarPecaRef.current = usarPecaNoPedido;
 
   const escolher = (m: EpcMatch) => {
     const f = flowRef.current;
