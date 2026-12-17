@@ -4,7 +4,7 @@
 // pura: mescla entre chunks, decisão do estado da tela e mensagens por motivo.
 // Tudo é opcional no contrato: Nexus antigo não manda `candidatos` e o
 // comportamento segue o de sempre.
-import type { CandidatoTag, EpcMatchResponse, TrocaTagMotivo } from "../services/expedicao";
+import type { CandidatoPedido, CandidatoTag, EpcMatchResponse, TrocaTagMotivo } from "../services/expedicao";
 
 /**
  * Junta os candidatos de vários chunks do epc-match: dedupe por EPC, pedidos por
@@ -60,6 +60,32 @@ export function decidirSemMatch(res: Pick<EpcMatchResponse, "jaExpedidos" | "can
   const candidatos = (res.candidatos ?? []).filter((c) => (c.pedidos ?? []).length > 0);
   if (candidatos.length > 0) return { tipo: "candidatos", candidatos, exigePin: res.trocaTagExigePin === true };
   return { tipo: "aviso" };
+}
+
+/** Peças do pedido (soma das quantidades dos itens). */
+function pecasDoPedido(p: CandidatoPedido): number {
+  return (p.order.items ?? []).reduce((n, i) => n + (Number(i.quantidade) || 0), 0);
+}
+
+/**
+ * Troca de tag SEM toque (17/12): no lote de Únicos a separadora bipa uma peça da
+ * pilha e leva a vizinha, e a mesa parava em "peça sem pedido" esperando um toque
+ * que ninguém dava. Vale só no caso sem ambiguidade: UMA peça na mesa, um candidato
+ * só (o dela), sem PIN, e o Sugerido (primeiro da lista do servidor) é um pedido de
+ * 1 peça com a tag a substituir. Peça de pedido misto lida antes das outras não
+ * passa pelo relógio de estabilidade de quem chama (`AUTO_TROCA_UNICO_MS`).
+ */
+export function trocaAutomaticaDeUnico(
+  candidatos: CandidatoTag[],
+  epcsNaMesa: readonly string[],
+  exigePin: boolean,
+): { candidato: CandidatoTag; pedido: CandidatoPedido } | null {
+  if (exigePin || epcsNaMesa.length !== 1 || candidatos.length !== 1) return null;
+  const candidato = candidatos[0];
+  if (candidato.epc.toUpperCase() !== epcsNaMesa[0].toUpperCase()) return null;
+  const pedido = candidato.pedidos?.[0];
+  if (!pedido || !pedido.epcAtual || pecasDoPedido(pedido) !== 1) return null;
+  return { candidato, pedido };
 }
 
 const MENSAGENS: Record<TrocaTagMotivo, string> = {

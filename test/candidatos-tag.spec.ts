@@ -12,6 +12,7 @@ import {
   ordenarPedidosCandidato,
   resumoItens,
   rotuloPecaLida,
+  trocaAutomaticaDeUnico,
 } from "../src/lib/candidatosTag";
 import type { CandidatoTag, ExpedicaoOrder } from "../src/services/expedicao";
 
@@ -173,5 +174,29 @@ describe("candidatosParaFaltante", () => {
     expect(r[0].pedidos.map((p) => p.order.id)).toEqual(["1"]);
     expect(candidatosParaFaltante(cs, m("1", []))).toEqual([]);
     expect(candidatosParaFaltante(undefined, m("1", ["A"]))).toEqual([]);
+  });
+});
+
+describe("trocaAutomaticaDeUnico (17/12)", () => {
+  const pedido = (id: string, quantidades: number[], epcAtual: string | null = "EPC-ANTIGA") => ({
+    order: { id, numero: id, items: quantidades.map((q) => ({ quantidade: q })) } as unknown as ExpedicaoOrder,
+    epcAtual,
+  });
+  const c = (epc: string, pedidos: ReturnType<typeof pedido>[]): CandidatoTag => ({ epc, nome: "Oversized", tamanho: "G", ean: null, sku: null, pedidos, maisPedidos: 0 });
+
+  it("uma peça na mesa, um candidato, Sugerido de 1 peça com tag a substituir: troca sozinha", () => {
+    const cand = c("AAA", [pedido("unico", [1]), pedido("misto", [1, 1])]);
+    expect(trocaAutomaticaDeUnico([cand], ["aaa"], false)).toEqual({ candidato: cand, pedido: cand.pedidos[0] });
+  });
+
+  it("não troca sozinha: Sugerido é misto, PIN ligado, mais de uma peça na mesa, mais de um candidato, peça diferente, sem tag a substituir", () => {
+    expect(trocaAutomaticaDeUnico([c("AAA", [pedido("misto", [1, 1]), pedido("unico", [1])])], ["AAA"], false)).toBeNull();
+    expect(trocaAutomaticaDeUnico([c("AAA", [pedido("duas", [2])])], ["AAA"], false)).toBeNull();
+    expect(trocaAutomaticaDeUnico([c("AAA", [pedido("unico", [1])])], ["AAA"], true)).toBeNull();
+    expect(trocaAutomaticaDeUnico([c("AAA", [pedido("unico", [1])])], ["AAA", "BBB"], false)).toBeNull();
+    expect(trocaAutomaticaDeUnico([c("AAA", [pedido("u1", [1])]), c("BBB", [pedido("u2", [1])])], ["AAA"], false)).toBeNull();
+    expect(trocaAutomaticaDeUnico([c("AAA", [pedido("unico", [1])])], ["BBB"], false)).toBeNull();
+    expect(trocaAutomaticaDeUnico([c("AAA", [pedido("unico", [1], null)])], ["AAA"], false)).toBeNull();
+    expect(trocaAutomaticaDeUnico([c("AAA", [])], ["AAA"], false)).toBeNull();
   });
 });
